@@ -2245,6 +2245,10 @@ impl SorobanLardContract {
             panic!("cannot update content hash of an archived course");
         }
 
+        if content_hash.to_array().iter().all(|&b| b == 0) {
+            panic!("content_hash cannot be all zero bytes");
+        }
+
         course.content_hash = content_hash.clone();
         course.last_updated_ledger = env.ledger().sequence();
         env.storage()
