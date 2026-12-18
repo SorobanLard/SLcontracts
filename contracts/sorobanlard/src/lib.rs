@@ -2356,11 +2356,26 @@ impl SorobanLardContract {
     /// - `student`    — student's Stellar address (must sign)
     /// - `course_ids` — list of course IDs to enroll in
     ///
+    /// Validation runs for every course before any state is written, so a
+    /// panic in any course leaves no enrollments, counters or events behind.
+    /// Other students' enrollments and every other balance are untouched.
+    ///
     /// # Panics
     /// - If `course_ids` is empty
     /// - If `course_ids` contains duplicates
     /// - If `course_ids.len()` exceeds `MAX_BATCH_SIZE`
-    /// - If any course fails validation
+    /// - If the platform is paused
+    /// - If any course does not exist, is not `Active`, or is not yet open
+    ///   for enrollment (same ledger as registration, before
+    ///   `enrollment_start_ledger`, or at/after `expires_at_ledger`)
+    /// - If the student is blocked, is an admin, is the contract itself, or
+    ///   is the course's instructor
+    /// - If the course's instructor is frozen or its instructor reference
+    ///   does not match the course
+    /// - If the student is already enrolled in the course
+    /// - If the course has reached `max_capacity`
+    /// - If the course token is not approved or does not use 7 decimals
+    /// - If any prerequisite course lacks a valid, non-revoked certificate
     pub fn batch_enroll(env: Env, student: Address, course_ids: Vec<String>) {
         student.require_auth();
 
