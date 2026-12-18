@@ -1631,6 +1631,9 @@ impl SorobanLardContract {
     /// admin must co-approve in the same invocation. The course record is
     /// updated in place: enrollment history, earnings already credited to the
     /// previous instructor, and all other course state are left untouched.
+    /// Certificates already issued for the course are not modified: each keeps
+    /// the instructor recorded at issuance (`Certificate::instructor`), so
+    /// attribution stays with the instructor who taught the completed work.
     /// The course is neither archived nor re-registered.
     ///
     /// # Arguments
