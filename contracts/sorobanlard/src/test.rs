@@ -6706,6 +6706,151 @@ fn test_re_enroll_multiple_times_accumulates_history() {
 }
 
 #[test]
+#[should_panic(expected = "student is blocked")]
+fn test_re_enroll_blocked_student_rejected() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    let student = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token_id).mint(&student, &10_000_000_000);
+
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-REENROLL-007",
+        200_000_000,
+    );
+    let course_id = String::from_str(&env, "COURSE-REENROLL-007");
+
+    client.enroll(&student, &course_id);
+    client.mark_completed(&admin, &student, &course_id, &None);
+    client.block_student(&admin, &student);
+    client.re_enroll(&student, &course_id);
+}
+
+#[test]
+#[should_panic(expected = "course has reached maximum enrollment capacity")]
+fn test_re_enroll_at_capacity_rejected() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    let course_id = String::from_str(&env, "COURSE-REENROLL-008");
+    client.register_course(
+        &instructor,
+        &course_id,
+        &100_000_000,
+        &token_id,
+        &0u32,
+        &Some(1u32),
+        &BytesN::from_array(&env, &[1u8; 32]),
+        &soroban_sdk::Vec::new(&env),
+    );
+    client.approve_course(&admin, &course_id);
+    env.ledger().with_mut(|l| {
+        l.sequence_number += 1;
+    });
+
+    let student = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token_id).mint(&student, &1_000_000_000);
+
+    client.enroll(&student, &course_id);
+    client.mark_completed(&admin, &student, &course_id, &None);
+
+    // total_enrollments (1) already equals max_capacity (1)
+    client.re_enroll(&student, &course_id);
+}
+
+#[test]
+fn test_re_enroll_leaves_unrelated_records_and_balances_unchanged() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    let student = Address::generate(&env);
+    let other = Address::generate(&env);
+    let token_admin = token::StellarAssetClient::new(&env, &token_id);
+    token_admin.mint(&student, &10_000_000_000);
+    token_admin.mint(&other, &10_000_000_000);
+
+    let price: i128 = 200_000_000;
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-REENROLL-009",
+        price,
+    );
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-REENROLL-010",
+        price,
+    );
+    let course_a = String::from_str(&env, "COURSE-REENROLL-009");
+    let course_b = String::from_str(&env, "COURSE-REENROLL-010");
+
+    client.enroll(&student, &course_a);
+    client.enroll(&student, &course_b);
+    client.enroll(&other, &course_a);
+    client.mark_completed(&admin, &student, &course_a, &None);
+
+    let tok = token::Client::new(&env, &token_id);
+    let other_balance = tok.balance(&other);
+    let student_balance = tok.balance(&student);
+    let other_enrollment = client.get_enrollment(&other, &other, &course_a).unwrap();
+    let course_b_enrollment = client
+        .get_enrollment(&student, &student, &course_b)
+        .unwrap();
+    let course_b_before = client.get_course(&course_b).unwrap();
+
+    client.re_enroll(&student, &course_a);
+
+    // Only the re-enrolling student is charged, and exactly the course price
+    assert_eq!(tok.balance(&student), student_balance - price);
+    assert_eq!(tok.balance(&other), other_balance);
+
+    // Other student's enrollment and the student's other-course enrollment are untouched
+    assert_eq!(
+        client.get_enrollment(&other, &other, &course_a).unwrap(),
+        other_enrollment
+    );
+    assert_eq!(
+        client
+            .get_enrollment(&student, &student, &course_b)
+            .unwrap(),
+        course_b_enrollment
+    );
+    assert_eq!(client.get_course(&course_b).unwrap(), course_b_before);
+
+    // History is only recorded for the re-enrolled (student, course) pair
+    assert_eq!(
+        client
+            .get_enrollment_history(&student, &student, &course_a)
+            .len(),
+        1
+    );
+    assert_eq!(
+        client
+            .get_enrollment_history(&student, &student, &course_b)
+            .len(),
+        0
+    );
+    assert_eq!(
+        client
+            .get_enrollment_history(&other, &other, &course_a)
+            .len(),
+        0
+    );
+}
+
+#[test]
 #[should_panic(expected = "unauthorized")]
 fn test_get_enrollment_history_unauthorized_access() {
     let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
