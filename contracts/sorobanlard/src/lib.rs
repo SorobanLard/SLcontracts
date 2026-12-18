@@ -1888,8 +1888,6 @@ impl SorobanLardContract {
                                 .instance()
                                 .set(&DataKey::TotalActiveEnrollments, &(total_active - 1));
                         }
-
-                        Self::promote_from_waitlist(&env, &course_id);
                     }
                 }
             }
@@ -6599,8 +6597,9 @@ impl SorobanLardContract {
     // ----------------------------------------------------------
 
     /// Student joins the waitlist for a course that has reached capacity.
-    /// When a spot opens up (via refund or enrollment expiry), the first
-    /// waitlisted student will be automatically promoted to enrolled status.
+    /// Waitlisted students are not promoted automatically: `archive_course`
+    /// refunds do not enroll anyone (the course is `Paused` at that point),
+    /// and no other path promotes the waitlist yet.
     ///
     /// # Arguments
     /// - `student`   — student's address (must sign)
@@ -6727,41 +6726,6 @@ impl SorobanLardContract {
     pub fn get_waitlist(env: Env, course_id: String) -> Option<Vec<Address>> {
         let waitlist_key = DataKey::CourseWaitlist(course_id);
         env.storage().persistent().get(&waitlist_key)
-    }
-
-    /// Internal helper to promote the first waitlisted student to enrolled status
-    /// when capacity opens. Called automatically when a refund or expiry creates space.
-    fn promote_from_waitlist(env: &Env, course_id: &String) {
-        let waitlist_key = DataKey::CourseWaitlist(course_id.clone());
-        let waitlist: Option<Vec<Address>> = env.storage().persistent().get(&waitlist_key);
-
-        if let Some(mut list) = waitlist {
-            if list.len() > 0 {
-                let next_student = list.get(0).unwrap();
-
-                // Remove from waitlist
-                let mut new_waitlist = Vec::new(env);
-                for i in 1..list.len() {
-                    new_waitlist.push_back(list.get(i).unwrap());
-                }
-
-                if new_waitlist.len() > 0 {
-                    env.storage().persistent().set(&waitlist_key, &new_waitlist);
-                    Self::extend_persistent_ttl(env, &waitlist_key);
-                } else {
-                    env.storage().persistent().remove(&waitlist_key);
-                }
-
-                // Automatically enroll the student
-                // We skip validation checks since the student already passed them when joining waitlist
-                Self::enroll_internal(env, &next_student, course_id);
-
-                env.events().publish(
-                    (Symbol::new(env, "waitlist_promoted"), course_id.clone()),
-                    (next_student, course_id.clone()),
-                );
-            }
-        }
     }
 }
 
