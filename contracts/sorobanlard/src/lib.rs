@@ -2047,9 +2047,11 @@ impl SorobanLardContract {
 
     /// Instructor configures an optional enrollment expiry for a course.
     ///
-    /// After `expiry_ledgers` ledger sequences from the moment a student
-    /// enrolls, that enrollment is considered expired and cannot be marked
-    /// as completed. Set to `None` to remove the expiry.
+    /// An enrollment is expired once the current ledger sequence reaches
+    /// `enrolled_at_ledger + expiry_ledgers` (inclusive: the ledger at exactly
+    /// that sequence is already expired). An expired enrollment cannot be
+    /// marked as completed and `has_completed` returns `Some(false)` for it.
+    /// Set to `None` to remove the expiry.
     ///
     /// # Arguments
     /// - `caller`         — must be the course instructor or admin
