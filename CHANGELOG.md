@@ -28,6 +28,12 @@ Convention:
 
 - CHANGELOG tracking contract version history and upgrade hashes.
 
+### Changed
+
+- `archive_course` now panics with `enrollment not found` when
+  `students_to_refund` includes an address with no enrollment record for the
+  course. Such addresses were previously skipped silently.
+
 ## [0.1.0] - Initial tracked release
 
 Wasm hash: _not recorded (pre-changelog)_

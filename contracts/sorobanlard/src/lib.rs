@@ -1780,6 +1780,9 @@ impl SorobanLardContract {
     /// after the refunds, the course is archived. Otherwise the call
     /// refunds the requested students and returns, leaving the course in
     /// `Paused` state so admins can continue refunding in follow-up calls.
+    ///
+    /// Every address in `students_to_refund` must have an enrollment record for
+    /// this course; otherwise the call panics and no refund in the list is made.
     pub fn archive_course(
         env: Env,
         admin1: Address,
@@ -1825,72 +1828,69 @@ impl SorobanLardContract {
 
             for student in students.iter() {
                 let enrollment_key = DataKey::Enrollment(student.clone(), course_id.clone());
-                if env.storage().persistent().has(&enrollment_key) {
-                    let enrollment: Enrollment =
-                        env.storage().persistent().get(&enrollment_key).unwrap();
+                let enrollment = Self::get_enrollment_internal(&env, &student, &course_id);
 
-                    if !enrollment.completed && !enrollment.is_refunded {
-                        let platform_amount = enrollment.platform_amount;
-                        let instructor_amount = enrollment.instructor_amount;
+                if !enrollment.completed && !enrollment.is_refunded {
+                    let platform_amount = enrollment.platform_amount;
+                    let instructor_amount = enrollment.instructor_amount;
 
-                        if platform_amount > 0 {
-                            token_client.transfer(&treasury, &student, &platform_amount);
-                        }
-
-                        if instructor_amount > 0 {
-                            Self::debit_instructor_earnings(
-                                &env,
-                                &course.instructor,
-                                &course.token,
-                                instructor_amount,
-                            );
-                            token_client.transfer(
-                                &env.current_contract_address(),
-                                &student,
-                                &instructor_amount,
-                            );
-                        }
-
-                        // Archive the refunded enrollment before removing the active record.
-                        let mut archived_enrollment: Enrollment = enrollment.clone();
-                        archived_enrollment.is_refunded = true;
-                        let history_key =
-                            DataKey::EnrollmentHistory(student.clone(), course_id.clone());
-                        let mut history: Vec<Enrollment> = env
-                            .storage()
-                            .persistent()
-                            .get(&history_key)
-                            .unwrap_or_else(|| Vec::new(&env));
-                        history.push_back(archived_enrollment);
-                        env.storage().persistent().set(&history_key, &history);
-                        Self::extend_persistent_ttl(&env, &history_key);
-
-                        env.storage().persistent().remove(&enrollment_key);
-
-                        refund_count = refund_count
-                            .checked_add(1)
-                            .unwrap_or_else(|| panic!("refund count overflow"));
-                        total_refunded = total_refunded
-                            .checked_add(platform_amount + instructor_amount)
-                            .unwrap_or_else(|| panic!("total_refunded overflow"));
-
-                        if course.active_enrollments > 0 {
-                            course.active_enrollments -= 1;
-                        }
-
-                        let total_active: u32 = env
-                            .storage()
-                            .instance()
-                            .get(&DataKey::TotalActiveEnrollments)
-                            .unwrap_or(0);
-                        if total_active > 0 {
-                            env.storage()
-                                .instance()
-                                .set(&DataKey::TotalActiveEnrollments, &(total_active - 1));
-                        }
-
-                        Self::promote_from_waitlist(&env, &course_id);
+                    if platform_amount > 0 {
+                        token_client.transfer(&treasury, &student, &platform_amount);
                     }
+
+                    if instructor_amount > 0 {
+                        Self::debit_instructor_earnings(
+                            &env,
+                            &course.instructor,
+                            &course.token,
+                            instructor_amount,
+                        );
+                        token_client.transfer(
+                            &env.current_contract_address(),
+                            &student,
+                            &instructor_amount,
+                        );
+                    }
+
+                    // Archive the refunded enrollment before removing the active record.
+                    let mut archived_enrollment: Enrollment = enrollment.clone();
+                    archived_enrollment.is_refunded = true;
+                    let history_key =
+                        DataKey::EnrollmentHistory(student.clone(), course_id.clone());
+                    let mut history: Vec<Enrollment> = env
+                        .storage()
+                        .persistent()
+                        .get(&history_key)
+                        .unwrap_or_else(|| Vec::new(&env));
+                    history.push_back(archived_enrollment);
+                    env.storage().persistent().set(&history_key, &history);
+                    Self::extend_persistent_ttl(&env, &history_key);
+
+                    env.storage().persistent().remove(&enrollment_key);
+
+                    refund_count = refund_count
+                        .checked_add(1)
+                        .unwrap_or_else(|| panic!("refund count overflow"));
+                    total_refunded = total_refunded
+                        .checked_add(platform_amount + instructor_amount)
+                        .unwrap_or_else(|| panic!("total_refunded overflow"));
+
+                    if course.active_enrollments > 0 {
+                        course.active_enrollments -= 1;
+                    }
+
+                    let total_active: u32 = env
+                        .storage()
+                        .instance()
+                        .get(&DataKey::TotalActiveEnrollments)
+                        .unwrap_or(0);
+                    if total_active > 0 {
+                        env.storage()
+                            .instance()
+                            .set(&DataKey::TotalActiveEnrollments, &(total_active - 1));
+                    }
+
+                    Self::promote_from_waitlist(&env, &course_id);
                 }
             }
         }

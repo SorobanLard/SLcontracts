@@ -17182,6 +17182,8 @@ mod issues_374_377;
 
 mod issues_350_353;
 
+mod issues_386_406;
+
 #[test]
 fn test_get_platform_fee_admin_can_read() {
     let (env, contract_id, _token_id, admin, _sec_admin, _treasury, _instructor) = setup();
