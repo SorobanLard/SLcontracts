@@ -2543,7 +2543,15 @@ impl SorobanLardContract {
             }
         }
 
-        // Check platform-wide enrollment cap
+        Self::check_platform_enrollment_cap(env);
+
+        course
+    }
+
+    /// Reject a new active enrollment when the platform-wide cap is reached.
+    /// Shared by `validate_enrollment()` (first enrollments) and `re_enroll()`,
+    /// since both increment `TotalActiveEnrollments`.
+    fn check_platform_enrollment_cap(env: &Env) {
         if let Some(platform_cap) = env
             .storage()
             .instance()
@@ -2558,8 +2566,6 @@ impl SorobanLardContract {
                 panic!("platform has reached maximum total enrollment capacity");
             }
         }
-
-        course
     }
 
     fn enroll_internal(env: &Env, student: &Address, course_id: &String) {
@@ -3113,6 +3119,8 @@ impl SorobanLardContract {
                 panic!("course has reached maximum enrollment capacity");
             }
         }
+
+        Self::check_platform_enrollment_cap(&env);
 
         if let Some(expiry) = course.expires_at_ledger {
             if env.ledger().sequence() >= expiry {
