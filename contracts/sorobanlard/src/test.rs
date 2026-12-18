@@ -7725,6 +7725,245 @@ fn test_enrollment_expiry_none_allows_completion_at_any_time() {
     assert_eq!(client.has_completed(&student, &course_id), Some(true));
 }
 
+// --- Issue: Clearing enrollment expiry restores the non-expiring state ---
+
+#[test]
+fn test_clear_enrollment_expiry_restores_non_expiring_state() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    let student = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token_id).mint(&student, &100_000_000_000);
+
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-CLEAR-EXP-001",
+        500_000_000,
+    );
+    let course_id = String::from_str(&env, "COURSE-CLEAR-EXP-001");
+
+    // Set an expiry, then clear it
+    client.set_enrollment_expiry(&instructor, &course_id, &Some(100u32));
+    assert_eq!(
+        client
+            .get_course(&course_id)
+            .unwrap()
+            .enrollment_expiry_ledgers,
+        Some(100u32)
+    );
+    client.set_enrollment_expiry(&instructor, &course_id, &None);
+    assert_eq!(
+        client
+            .get_course(&course_id)
+            .unwrap()
+            .enrollment_expiry_ledgers,
+        None
+    );
+
+    // Enrollment made after clearing never expires
+    client.enroll(&student, &course_id);
+    env.ledger().with_mut(|l| {
+        l.sequence_number += 1_000_000;
+    });
+    client.mark_completed(
+        &admin,
+        &student,
+        &course_id,
+        &Some(String::from_str(&env, "evidence")),
+    );
+    assert_eq!(client.has_completed(&student, &course_id), Some(true));
+}
+
+#[test]
+fn test_clear_enrollment_expiry_applies_to_existing_enrollment() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    let student = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token_id).mint(&student, &100_000_000_000);
+
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-CLEAR-EXP-002",
+        500_000_000,
+    );
+    let course_id = String::from_str(&env, "COURSE-CLEAR-EXP-002");
+
+    client.set_enrollment_expiry(&instructor, &course_id, &Some(50u32));
+    client.enroll(&student, &course_id);
+
+    // Past the window, but expiry is cleared before completion
+    env.ledger().with_mut(|l| {
+        l.sequence_number += 200;
+    });
+    client.set_enrollment_expiry(&instructor, &course_id, &None);
+
+    client.mark_completed(
+        &admin,
+        &student,
+        &course_id,
+        &Some(String::from_str(&env, "evidence")),
+    );
+    assert_eq!(client.has_completed(&student, &course_id), Some(true));
+}
+
+#[test]
+#[should_panic(expected = "enrollment has expired")]
+fn test_set_enrollment_expiry_again_after_clear_reapplies_expiry() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    let student = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token_id).mint(&student, &100_000_000_000);
+
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-CLEAR-EXP-003",
+        500_000_000,
+    );
+    let course_id = String::from_str(&env, "COURSE-CLEAR-EXP-003");
+
+    client.set_enrollment_expiry(&instructor, &course_id, &Some(50u32));
+    client.set_enrollment_expiry(&instructor, &course_id, &None);
+    client.set_enrollment_expiry(&instructor, &course_id, &Some(50u32));
+    client.enroll(&student, &course_id);
+
+    env.ledger().with_mut(|l| {
+        l.sequence_number += 50;
+    });
+
+    // Boundary: sequence == enrolled_at + expiry is expired
+    client.mark_completed(&admin, &student, &course_id, &None);
+}
+
+#[test]
+fn test_clear_enrollment_expiry_by_admin_leaves_other_state_unchanged() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-CLEAR-EXP-004",
+        500_000_000,
+    );
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-CLEAR-EXP-005",
+        500_000_000,
+    );
+    let course_id = String::from_str(&env, "COURSE-CLEAR-EXP-004");
+    let other_id = String::from_str(&env, "COURSE-CLEAR-EXP-005");
+
+    client.set_enrollment_expiry(&instructor, &course_id, &Some(100u32));
+    client.set_enrollment_expiry(&instructor, &other_id, &Some(77u32));
+
+    let token_client = token::Client::new(&env, &token_id);
+    let contract_balance_before = token_client.balance(&contract_id);
+    let instructor_balance_before = token_client.balance(&instructor);
+    let before = client.get_course(&course_id).unwrap();
+
+    // Admin may clear the expiry
+    client.set_enrollment_expiry(&admin, &course_id, &None);
+
+    let after = client.get_course(&course_id).unwrap();
+    assert_eq!(after.enrollment_expiry_ledgers, None);
+    assert_eq!(after.price, before.price);
+    assert_eq!(after.instructor, before.instructor);
+    assert_eq!(after.token, before.token);
+
+    // Other course and balances untouched
+    assert_eq!(
+        client
+            .get_course(&other_id)
+            .unwrap()
+            .enrollment_expiry_ledgers,
+        Some(77u32)
+    );
+    assert_eq!(token_client.balance(&contract_id), contract_balance_before);
+    assert_eq!(token_client.balance(&instructor), instructor_balance_before);
+}
+
+#[test]
+fn test_clear_enrollment_expiry_when_already_none_is_noop() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-CLEAR-EXP-006",
+        500_000_000,
+    );
+    let course_id = String::from_str(&env, "COURSE-CLEAR-EXP-006");
+
+    client.set_enrollment_expiry(&instructor, &course_id, &None);
+    assert_eq!(
+        client
+            .get_course(&course_id)
+            .unwrap()
+            .enrollment_expiry_ledgers,
+        None
+    );
+}
+
+#[test]
+#[should_panic(expected = "unauthorized")]
+fn test_clear_enrollment_expiry_rejects_unauthorized_caller() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-CLEAR-EXP-007",
+        500_000_000,
+    );
+    let course_id = String::from_str(&env, "COURSE-CLEAR-EXP-007");
+    client.set_enrollment_expiry(&instructor, &course_id, &Some(100u32));
+
+    let attacker = Address::generate(&env);
+    client.set_enrollment_expiry(&attacker, &course_id, &None);
+}
+
+#[test]
+#[should_panic(expected = "course not found")]
+fn test_clear_enrollment_expiry_panics_for_missing_course() {
+    let (env, contract_id, _token_id, _admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    client.set_enrollment_expiry(
+        &instructor,
+        &String::from_str(&env, "NO-SUCH-COURSE"),
+        &None,
+    );
+}
+
 // ============================================================
 // FEATURE: issued_by field on Certificate
 // ============================================================
