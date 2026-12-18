@@ -6737,6 +6737,25 @@ impl SorobanLardContract {
 
         if let Some(mut list) = waitlist {
             if list.len() > 0 {
+                // Respect the platform-wide enrollment cap. The refund that
+                // triggered this call has already released its slot, so if the
+                // platform is still full the student stays queued rather than
+                // reverting the whole refund.
+                if let Some(platform_cap) = env
+                    .storage()
+                    .instance()
+                    .get::<DataKey, u32>(&DataKey::PlatformEnrollmentCap)
+                {
+                    let total_active: u32 = env
+                        .storage()
+                        .instance()
+                        .get(&DataKey::TotalActiveEnrollments)
+                        .unwrap_or(0);
+                    if total_active >= platform_cap {
+                        return;
+                    }
+                }
+
                 let next_student = list.get(0).unwrap();
 
                 // Remove from waitlist
