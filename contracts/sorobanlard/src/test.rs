@@ -4637,7 +4637,7 @@ fn test_multiple_enrollments_aggregate_earnings() {
 }
 
 #[test]
-#[should_panic(expected = "insufficient earnings balance")]
+#[should_panic]
 fn test_unauthorized_instructor_withdraw_fails() {
     let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
     let client = SorobanLardContractClient::new(&env, &contract_id);
@@ -4656,6 +4656,10 @@ fn test_unauthorized_instructor_withdraw_fails() {
     );
     client.enroll(&student, &String::from_str(&env, "COURSE-EARN-AUTH"));
 
+    // `setup()` mocks all auths, which would let an impostor pass
+    // `require_auth()` and fail only on the balance check. Clear the mocks so
+    // this exercises the authorization check itself.
+    env.mock_auths(&[]);
     let impostor = Address::generate(&env);
     client.withdraw_earnings(&impostor, &token_id, &100);
 }
