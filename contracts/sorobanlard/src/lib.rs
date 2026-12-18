@@ -1481,12 +1481,6 @@ impl SorobanLardContract {
         );
     }
 
-    /// Admin or approved approver rejects a Pending course, transitioning it to Rejected status.
-    ///
-    /// # Arguments
-    /// - `caller`    — must be admin or an approved approver
-    /// - `course_id` — the course to reject
-    /// - `reason`    — rejection reason (e.g., "CONTENT_POLICY_VIOLATION", "DUPLICATE_COURSE")
     /// Sets the price threshold above which a course requires two different admins
     /// to approve (co-signature). Issue #167.
     pub fn set_high_value_course_threshold(env: Env, admin: Address, threshold: i128) {
@@ -1504,6 +1498,12 @@ impl SorobanLardContract {
             .get(&DataKey2::HighValueCourseThreshold)
     }
 
+    /// Admin or approved approver rejects a Pending course, transitioning it to Rejected status.
+    ///
+    /// # Arguments
+    /// - `caller`    — must be admin or an approved approver
+    /// - `course_id` — the course to reject
+    /// - `reason`    — rejection reason (e.g., "CONTENT_POLICY_VIOLATION", "DUPLICATE_COURSE")
     pub fn reject_course(env: Env, caller: Address, course_id: String, reason: String) {
         caller.require_auth();
         Self::require_admin_or_approver(&env, &caller, "reject_course");
