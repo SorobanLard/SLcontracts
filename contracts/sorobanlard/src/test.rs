@@ -2916,6 +2916,78 @@ fn test_instructor_total_earnings_across_courses() {
 }
 
 #[test]
+fn test_instructor_total_earnings_unknown_instructor_is_zero() {
+    let (env, contract_id, _token_id, _admin, _sec_admin, _treasury, _instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    let stranger = Address::generate(&env);
+    assert_eq!(client.get_instructor_total_earnings(&stranger), 0);
+}
+
+#[test]
+fn test_instructor_total_earnings_lifecycle_and_isolation() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    let other_instructor = Address::generate(&env);
+    let student_a = Address::generate(&env);
+    let student_b = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token_id).mint(&student_a, &1_000_000_000);
+    token::StellarAssetClient::new(&env, &token_id).mint(&student_b, &1_000_000_000);
+
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-LIFE-1",
+        400_000_000,
+    );
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &other_instructor,
+        "COURSE-LIFE-2",
+        600_000_000,
+    );
+
+    // Before any enrollment both totals are zero.
+    assert_eq!(client.get_instructor_total_earnings(&instructor), 0);
+    assert_eq!(client.get_instructor_total_earnings(&other_instructor), 0);
+
+    // Enrollment credits only the course's instructor.
+    client.enroll(&student_a, &String::from_str(&env, "COURSE-LIFE-1"));
+    let share_one: i128 = 400_000_000 - 400_000_000 * 20 / 100;
+    assert_eq!(client.get_instructor_total_earnings(&instructor), share_one);
+    assert_eq!(client.get_instructor_total_earnings(&other_instructor), 0);
+
+    client.enroll(&student_b, &String::from_str(&env, "COURSE-LIFE-2"));
+    let share_two: i128 = 600_000_000 - 600_000_000 * 20 / 100;
+    assert_eq!(client.get_instructor_total_earnings(&instructor), share_one);
+    assert_eq!(
+        client.get_instructor_total_earnings(&other_instructor),
+        share_two
+    );
+
+    // Withdrawal leaves the accumulated total untouched while the per-token
+    // balance drops to zero; the other instructor is unaffected.
+    client.withdraw_earnings(&instructor, &token_id, &0);
+    assert_eq!(client.get_instructor_earnings(&instructor, &token_id), 0);
+    assert_eq!(client.get_instructor_total_earnings(&instructor), share_one);
+    assert_eq!(
+        client.get_instructor_total_earnings(&other_instructor),
+        share_two
+    );
+    assert_eq!(
+        client.get_instructor_earnings(&other_instructor, &token_id),
+        share_two
+    );
+}
+
+#[test]
 fn test_mark_completed_no_evidence_requires_student_auth() {
     let (env, contract_id, token_id, admin, sec_admin, _treasury, instructor) = setup();
     let client = SorobanLardContractClient::new(&env, &contract_id);
