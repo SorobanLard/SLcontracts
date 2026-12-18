@@ -9621,6 +9621,244 @@ fn test_enroll_blocked_when_prerequisite_certificate_revoked() {
     client.enroll(&student, &course_b);
 }
 
+#[test]
+fn test_clear_prerequisite_courses_success() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-CLEAR-A",
+        100_000_000,
+    );
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-CLEAR-B",
+        100_000_000,
+    );
+
+    let course_a = String::from_str(&env, "COURSE-CLEAR-A");
+    let course_b = String::from_str(&env, "COURSE-CLEAR-B");
+
+    let mut prereqs = soroban_sdk::Vec::new(&env);
+    prereqs.push_back(course_a);
+    client.set_prerequisite_courses(&instructor, &course_b, &prereqs);
+    assert_eq!(
+        client.get_course(&course_b).unwrap().prerequisite_course_ids.len(),
+        1
+    );
+
+    client.set_prerequisite_courses(&instructor, &course_b, &soroban_sdk::Vec::new(&env));
+
+    let course = client.get_course(&course_b).unwrap();
+    assert_eq!(course.prerequisite_course_ids.len(), 0);
+
+    // Clearing an already-empty list is a valid no-op.
+    client.set_prerequisite_courses(&instructor, &course_b, &soroban_sdk::Vec::new(&env));
+    assert_eq!(
+        client.get_course(&course_b).unwrap().prerequisite_course_ids.len(),
+        0
+    );
+}
+
+#[test]
+fn test_clear_prerequisite_courses_by_admin_succeeds() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-CLEAR-ADMIN-A",
+        100_000_000,
+    );
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-CLEAR-ADMIN-B",
+        100_000_000,
+    );
+
+    let course_a = String::from_str(&env, "COURSE-CLEAR-ADMIN-A");
+    let course_b = String::from_str(&env, "COURSE-CLEAR-ADMIN-B");
+
+    let mut prereqs = soroban_sdk::Vec::new(&env);
+    prereqs.push_back(course_a);
+    client.set_prerequisite_courses(&instructor, &course_b, &prereqs);
+
+    client.set_prerequisite_courses(&admin, &course_b, &soroban_sdk::Vec::new(&env));
+
+    let course = client.get_course(&course_b).unwrap();
+    assert_eq!(course.prerequisite_course_ids.len(), 0);
+}
+
+#[test]
+#[should_panic(expected = "unauthorized")]
+fn test_clear_prerequisite_courses_unauthorized() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-CLEAR-UNAUTH-A",
+        100_000_000,
+    );
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-CLEAR-UNAUTH-B",
+        100_000_000,
+    );
+
+    let course_a = String::from_str(&env, "COURSE-CLEAR-UNAUTH-A");
+    let course_b = String::from_str(&env, "COURSE-CLEAR-UNAUTH-B");
+
+    let mut prereqs = soroban_sdk::Vec::new(&env);
+    prereqs.push_back(course_a);
+    client.set_prerequisite_courses(&instructor, &course_b, &prereqs);
+
+    let stranger = Address::generate(&env);
+    client.set_prerequisite_courses(&stranger, &course_b, &soroban_sdk::Vec::new(&env));
+}
+
+#[test]
+#[should_panic(expected = "course not found")]
+fn test_clear_prerequisite_courses_nonexistent_course_rejected() {
+    let (env, contract_id, _token_id, _admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    client.set_prerequisite_courses(
+        &instructor,
+        &String::from_str(&env, "COURSE-CLEAR-MISSING"),
+        &soroban_sdk::Vec::new(&env),
+    );
+}
+
+#[test]
+fn test_clear_prerequisite_courses_unblocks_enrollment() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    let student = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token_id).mint(&student, &100_000_000_000);
+
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-CLEAR-ENROLL-A",
+        100_000_000,
+    );
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-CLEAR-ENROLL-B",
+        100_000_000,
+    );
+
+    let course_a = String::from_str(&env, "COURSE-CLEAR-ENROLL-A");
+    let course_b = String::from_str(&env, "COURSE-CLEAR-ENROLL-B");
+
+    let mut prereqs = soroban_sdk::Vec::new(&env);
+    prereqs.push_back(course_a);
+    client.set_prerequisite_courses(&instructor, &course_b, &prereqs);
+    client.set_prerequisite_courses(&instructor, &course_b, &soroban_sdk::Vec::new(&env));
+
+    // With the prerequisite cleared, enrollment in B no longer requires completing A.
+    client.enroll(&student, &course_b);
+}
+
+#[test]
+fn test_clear_prerequisite_courses_leaves_unrelated_courses_unchanged() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-CLEAR-KEEP-A",
+        100_000_000,
+    );
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-CLEAR-KEEP-B",
+        100_000_000,
+    );
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-CLEAR-KEEP-C",
+        100_000_000,
+    );
+
+    let course_a = String::from_str(&env, "COURSE-CLEAR-KEEP-A");
+    let course_b = String::from_str(&env, "COURSE-CLEAR-KEEP-B");
+    let course_c = String::from_str(&env, "COURSE-CLEAR-KEEP-C");
+
+    let mut prereqs_b = soroban_sdk::Vec::new(&env);
+    prereqs_b.push_back(course_a.clone());
+    client.set_prerequisite_courses(&instructor, &course_b, &prereqs_b);
+
+    let mut prereqs_c = soroban_sdk::Vec::new(&env);
+    prereqs_c.push_back(course_a.clone());
+    client.set_prerequisite_courses(&instructor, &course_c, &prereqs_c);
+
+    let course_c_before = client.get_course(&course_c).unwrap();
+
+    client.set_prerequisite_courses(&instructor, &course_b, &soroban_sdk::Vec::new(&env));
+
+    // Clearing B must not touch C's prerequisites or A's record.
+    let course_c_after = client.get_course(&course_c).unwrap();
+    assert_eq!(course_c_after.prerequisite_course_ids.len(), 1);
+    assert_eq!(course_c_after.prerequisite_course_ids.get(0).unwrap(), course_a);
+    assert_eq!(course_c_after.instructor, course_c_before.instructor);
+    assert_eq!(course_c_after.status, course_c_before.status);
+
+    let course_a_record = client.get_course(&course_a).unwrap();
+    assert_eq!(course_a_record.prerequisite_course_ids.len(), 0);
+
+    assert_eq!(
+        client.get_course(&course_b).unwrap().prerequisite_course_ids.len(),
+        0
+    );
+}
+
 // ============================================================
 // CERTIFICATE REVOKE-THEN-REISSUE TESTS
 // ============================================================
