@@ -4290,6 +4290,10 @@ impl SorobanLardContract {
     }
 
     /// Admin removes a token contract address from the enrollment whitelist.
+    ///
+    /// Removal is not retroactive: it only blocks new enrollments that pay in
+    /// this token. Existing enrollments, course records, and balances are left
+    /// untouched. Also clears the token's BTC/ETH classification.
     pub fn remove_approved_token(env: Env, admin: Address, token: Address) {
         admin.require_auth();
         Self::require_admin(&env, &admin, "remove_approved_token");
