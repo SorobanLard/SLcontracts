@@ -732,3 +732,15 @@ MIT
 
 <!-- handsoff-issue-146 -->
 - #146: Add invariant tests for accounting and multi-sig safety
+
+<!-- handsoff-issue-480 -->
+- #480: Add tests for archiving a course without removing enrollment history records
+
+<!-- handsoff-issue-481 -->
+- #481: Add tests for instructor earnings isolation across different token addresses
+
+<!-- handsoff-issue-482 -->
+- #482: Add tests for get_instructor_earnings after the full balance is withdrawn
+
+<!-- handsoff-issue-488 -->
+- #488: Add tests for refund behavior when the instructor has already withdrawn earnings
