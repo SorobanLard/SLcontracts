@@ -4089,6 +4089,13 @@ impl SorobanLardContract {
     /// Emits `treasury_updated` immediately so the pending change is
     /// auditable in real time, even though it only takes effect 100
     /// ledgers later (see `TreasuryUpdate`).
+    ///
+    /// Requires both `admin1` and `admin2` to authorize, and they must be
+    /// the registered Admin and SecondaryAdmin in either order. Rejects the
+    /// contract address, the admin, the secondary admin, and the current
+    /// treasury as `new_treasury`. Only `PendingTreasury` is written; the
+    /// active `Treasury` and all other state are left unchanged until the
+    /// effective ledger is reached.
     pub fn update_treasury(env: Env, admin1: Address, admin2: Address, new_treasury: Address) {
         admin1.require_auth();
         admin2.require_auth();
