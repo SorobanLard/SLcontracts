@@ -2352,6 +2352,11 @@ impl SorobanLardContract {
     /// Enroll a student in multiple courses atomically.
     /// The entire batch succeeds or the entire batch fails — no partial state.
     ///
+    /// Duplicate course IDs are detected before any course is validated or any
+    /// state is written, so a request that repeats a course ID (adjacent or
+    /// not) fails with `"duplicate course in batch"` and leaves enrollments,
+    /// balances and enrollment counts untouched.
+    ///
     /// # Arguments
     /// - `student`    — student's Stellar address (must sign)
     /// - `course_ids` — list of course IDs to enroll in
