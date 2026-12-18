@@ -19248,6 +19248,103 @@ fn test_unfreeze_instructor_allows_registering_courses_again() {
         .get_course(&String::from_str(&env, "UNFROZEN-ALLOWED-COURSE"))
         .is_some());
 }
+#[test]
+#[should_panic(expected = "unauthorized: freeze_instructor - caller is not admin")]
+fn test_freeze_instructor_rejects_non_admin() {
+    let (env, contract_id, _token_id, _admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let outsider = Address::generate(&env);
+    client.freeze_instructor(&outsider, &instructor);
+}
+#[test]
+fn test_unfreeze_instructor_rejects_non_admin_and_keeps_frozen() {
+    let (env, contract_id, _token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let outsider = Address::generate(&env);
+    client.freeze_instructor(&admin, &instructor);
+    assert!(client
+        .try_unfreeze_instructor(&outsider, &instructor)
+        .is_err());
+    // The instructor themselves cannot lift their own freeze either.
+    assert!(client
+        .try_unfreeze_instructor(&instructor, &instructor)
+        .is_err());
+    assert!(client.is_instructor_frozen(&instructor));
+}
+#[test]
+fn test_freeze_instructor_only_pauses_active_courses_and_leaves_others_untouched() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let other_instructor = Address::generate(&env);
+    let student = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token_id).mint(&student, &100_000_000_000);
+    for id in ["FRZ-ACTIVE", "FRZ-ALREADY-PAUSED"] {
+        register_and_approve_course(
+            &env,
+            &client,
+            &token_id,
+            &admin,
+            &instructor,
+            id,
+            100_000_000,
+        );
+    }
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &other_instructor,
+        "FRZ-OTHER",
+        100_000_000,
+    );
+    client.pause_course(&instructor, &String::from_str(&env, "FRZ-ALREADY-PAUSED"));
+    client.enroll(&student, &String::from_str(&env, "FRZ-ACTIVE"));
+
+    let token_client = token::Client::new(&env, &token_id);
+    let student_balance = token_client.balance(&student);
+    let contract_balance = token_client.balance(&contract_id);
+    let other_before = client
+        .get_course(&String::from_str(&env, "FRZ-OTHER"))
+        .unwrap();
+
+    client.freeze_instructor(&admin, &instructor);
+
+    assert_eq!(
+        client
+            .get_course(&String::from_str(&env, "FRZ-ACTIVE"))
+            .unwrap()
+            .status,
+        CourseStatus::Paused
+    );
+    assert_eq!(
+        client
+            .get_course(&String::from_str(&env, "FRZ-ALREADY-PAUSED"))
+            .unwrap()
+            .status,
+        CourseStatus::Paused
+    );
+    // Another instructor's course and all balances are unaffected.
+    let other_after = client
+        .get_course(&String::from_str(&env, "FRZ-OTHER"))
+        .unwrap();
+    assert_eq!(other_after.status, CourseStatus::Active);
+    assert_eq!(
+        other_after.last_updated_ledger,
+        other_before.last_updated_ledger
+    );
+    assert!(!client.is_instructor_frozen(&other_instructor));
+    assert_eq!(token_client.balance(&student), student_balance);
+    assert_eq!(token_client.balance(&contract_id), contract_balance);
+
+    // Repeated freeze/unfreeze is idempotent and does not panic.
+    client.freeze_instructor(&admin, &instructor);
+    client.unfreeze_instructor(&admin, &instructor);
+    client.unfreeze_instructor(&admin, &instructor);
+    assert!(!client.is_instructor_frozen(&instructor));
+    assert_eq!(token_client.balance(&student), student_balance);
+    assert_eq!(token_client.balance(&contract_id), contract_balance);
+}
 // ============================================================
 // ISSUE #312 — block_student / unblock_student
 // ============================================================
