@@ -1433,9 +1433,9 @@ impl SorobanLardContract {
             .storage()
             .instance()
             .get(&DataKey2::HighValueCourseThreshold);
+        let approval_key = DataKey2::HighValueCourseApproval(course_id.clone());
         if let Some(threshold_val) = threshold {
             if course.price >= threshold_val {
-                let approval_key = DataKey2::HighValueCourseApproval(course_id.clone());
                 let prior_approver: Option<Address> = env.storage().instance().get(&approval_key);
                 match prior_approver {
                     None => {
@@ -1447,12 +1447,17 @@ impl SorobanLardContract {
                         panic!("high_value_course_approval: same admin cannot double-sign");
                     }
                     Some(_) => {
-                        // Different admin — proceed and clear the approval key
-                        env.storage().instance().remove(&approval_key);
+                        // Different admin — proceed to activation below
                     }
                 }
             }
         }
+
+        // Activation always consumes any recorded first approval. A threshold
+        // change while an approval is pending can make the course non-high-value;
+        // leaving the record behind would let a stale approver carry over to a
+        // later high-value approval of the same course ID.
+        env.storage().instance().remove(&approval_key);
 
         course.status = CourseStatus::Active;
         course.last_updated_ledger = env.ledger().sequence();
