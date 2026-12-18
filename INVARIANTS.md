@@ -152,7 +152,7 @@ and in the crate-level *Token Assumptions* section of `lib.rs`.
 | C2 | **Every transition matches the table in STATE_MACHINES.md.** No function moves a course along an edge that is not listed there. | Per-function status guards. | `test_approve_course_success`, `test_approve_already_active_course`, `test_pause_and_unpause_course`, `test_pause_course_double_pause_rejected`, `test_archive_active_course_rejected`, `test_archive_pending_course_rejected`, `test_archive_paused_course_succeeds`, `test_freeze_instructor_lifecycle`, `test_frozen_instructor_cannot_unpause_course` | 🟡 `reject_course` → `Rejected` and "Rejected is terminal" are not asserted (FU-7). |
 | C3 | **Archiving needs zero active enrollments.** | `archive_course` saves and returns early while `active_enrollments > 0`. | `test_archive_course_blocked_by_active_enrollment`, `test_archive_course_incremental_refunds` | ✅ |
 | C4 | **Archived course IDs are not reused within the cooldown.** | `register_course` checks `ArchivedCourse(id).archived_at_ledger + ARCHIVE_COOLDOWN_LEDGERS`. | `test_archive_then_reregister_fails` | 🟡 Re-registration after the cooldown is untested, and is blocked anyway if `DataKey::Course(id)` was recreated (STATE_MACHINES.md note 6, FU-8). |
-| C5 | **High-value courses need two distinct approvers.** | `approve_course` `HighValueCourseApproval` handling. | — | ❌ (FU-9) |
+| C5 | **High-value courses need two distinct approvers.** | `approve_course` `HighValueCourseApproval` handling. | `test_high_value_course_requires_two_different_admins` (price at threshold: first call stays `Pending`, second distinct admin activates), `test_high_value_course_same_admin_cannot_double_sign`, `test_course_below_high_value_threshold_approves_with_single_admin` (price one stroop below threshold: single approval activates) | ✅ |
 
 ---
 
@@ -182,6 +182,5 @@ should become its own GitHub issue.
 | FU-6 | E8, F2 | Property test: after a random sequence of enroll / complete / refund / re-enroll, check `active_enrollments`, `TotalActiveEnrollments` and `total_earned == Σ splits over active + history`. |
 | FU-7 | C2 | Test `reject_course` sets `Rejected`, that `approve_course` / `pause_course` / `unpause_course` then panic, and that `InstructorPendingCourseCount` is handled (it is currently not decremented). |
 | FU-8 | C4 | Test re-registration after `ARCHIVE_COOLDOWN_LEDGERS`, and stop `issue_certificate` / `process_refund` from writing an archived course back to `DataKey::Course(id)`. |
-| FU-9 | C5 | Test the high-value two-approver flow: the first call leaves `Pending`, the same approver twice panics, and a second distinct approver activates the course. |
 | FU-10 | R4 | Test the `max_certificates` limit and that the `CourseCertificates` index matches `certificates_issued`. |
 | FU-11 | T2 | Add a rebasing-token mock to show the drift between contract balance and `Σ InstructorEarnings`, so the T2 assumption is covered by a test. |
