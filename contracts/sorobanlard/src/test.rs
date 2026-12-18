@@ -9067,6 +9067,94 @@ fn test_platform_counter_decrements_on_refund() {
     assert_eq!(client.get_total_active_enrollments(), 2);
 }
 
+// ----- Clearing the platform enrollment cap with None -----
+
+#[test]
+fn test_clear_platform_enrollment_cap_with_none() {
+    let (env, contract_id, _token_id, admin, _sec_admin, _treasury, _instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    assert_eq!(client.get_platform_enrollment_cap(), None);
+
+    client.set_platform_enrollment_cap(&admin, &Some(5));
+    assert_eq!(client.get_platform_enrollment_cap(), Some(5));
+
+    client.set_platform_enrollment_cap(&admin, &None);
+    assert_eq!(client.get_platform_enrollment_cap(), None);
+
+    // Clearing again is idempotent
+    client.set_platform_enrollment_cap(&admin, &None);
+    assert_eq!(client.get_platform_enrollment_cap(), None);
+}
+
+#[test]
+fn test_clear_platform_enrollment_cap_allows_enrollment_past_old_cap() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    client.set_platform_enrollment_cap(&admin, &Some(1));
+
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-001",
+        100_000_000,
+    );
+
+    let student1 = Address::generate(&env);
+    let student2 = Address::generate(&env);
+    let student3 = Address::generate(&env);
+    for s in [&student1, &student2, &student3] {
+        token::StellarAssetClient::new(&env, &token_id).mint(s, &1_000_000_000);
+    }
+
+    client.enroll(&student1, &String::from_str(&env, "COURSE-001"));
+    assert_eq!(client.get_total_active_enrollments(), 1);
+
+    client.set_platform_enrollment_cap(&admin, &None);
+
+    // Counter is unchanged by clearing the cap
+    assert_eq!(client.get_total_active_enrollments(), 1);
+
+    let token_client = token::Client::new(&env, &token_id);
+    let balance_before = token_client.balance(&student1);
+
+    client.enroll(&student2, &String::from_str(&env, "COURSE-001"));
+    client.enroll(&student3, &String::from_str(&env, "COURSE-001"));
+    assert_eq!(client.get_total_active_enrollments(), 3);
+
+    // Unrelated balance of the earlier student is untouched
+    assert_eq!(token_client.balance(&student1), balance_before);
+}
+
+#[test]
+#[should_panic(expected = "unauthorized: set_platform_enrollment_cap - caller is not admin")]
+fn test_clear_platform_enrollment_cap_rejects_non_admin() {
+    let (env, contract_id, _token_id, admin, _sec_admin, _treasury, _instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    client.set_platform_enrollment_cap(&admin, &Some(3));
+
+    let outsider = Address::generate(&env);
+    client.set_platform_enrollment_cap(&outsider, &None);
+}
+
+#[test]
+fn test_failed_clear_platform_enrollment_cap_keeps_cap() {
+    let (env, contract_id, _token_id, admin, _sec_admin, _treasury, _instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    client.set_platform_enrollment_cap(&admin, &Some(3));
+
+    let outsider = Address::generate(&env);
+    let res = client.try_set_platform_enrollment_cap(&outsider, &None);
+    assert!(res.is_err());
+    assert_eq!(client.get_platform_enrollment_cap(), Some(3));
+}
+
 /// Stress the global counter with many sequential enrollments across many
 /// courses, then exercise both decrement paths (completion and refund). The
 /// final value is compared against an independently computed expectation and
