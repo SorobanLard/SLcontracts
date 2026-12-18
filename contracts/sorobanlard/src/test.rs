@@ -12636,6 +12636,111 @@ fn test_update_default_fee_rejects_101_above_boundary() {
 }
 
 // ============================================================
+// ISSUE #454 — update_default_fee retroactivity boundaries
+// ============================================================
+
+#[test]
+fn test_update_default_fee_is_not_retroactive_for_existing_enrollments() {
+    let (env, contract_id, token_id, admin, _sec_admin, treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let token_client = token::Client::new(&env, &token_id);
+
+    let price: i128 = 1_000_000_000;
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "RETRO-454",
+        price,
+    );
+
+    let student_before = Address::generate(&env);
+    let student_after = Address::generate(&env);
+    let bystander = Address::generate(&env);
+    let minted: i128 = 100_000_000_000;
+    token::StellarAssetClient::new(&env, &token_id).mint(&student_before, &minted);
+    token::StellarAssetClient::new(&env, &token_id).mint(&student_after, &minted);
+    token::StellarAssetClient::new(&env, &token_id).mint(&bystander, &minted);
+
+    // Enrollment made under the initial 20% fee.
+    client.enroll(&student_before, &String::from_str(&env, "RETRO-454"));
+    let fee_old = price * 20 / 100;
+    assert_eq!(token_client.balance(&treasury), fee_old);
+    assert_eq!(
+        client.get_instructor_earnings(&instructor, &token_id),
+        price - fee_old
+    );
+
+    // Fee change must not touch the prior enrollment's recorded amounts or
+    // any unrelated balances.
+    client.update_default_fee(&admin, &35u32);
+    assert_eq!(client.get_platform_fee(&admin), 35);
+    assert_eq!(token_client.balance(&treasury), fee_old);
+    assert_eq!(
+        client.get_instructor_earnings(&instructor, &token_id),
+        price - fee_old
+    );
+    assert_eq!(token_client.balance(&student_before), minted - price);
+    assert_eq!(token_client.balance(&bystander), minted);
+
+    // Only the enrollment made after the update uses the new fee.
+    env.ledger().with_mut(|l| {
+        l.sequence_number += 1;
+    });
+    client.enroll(&student_after, &String::from_str(&env, "RETRO-454"));
+    let fee_new = price * 35 / 100;
+    assert_eq!(token_client.balance(&treasury), fee_old + fee_new);
+    assert_eq!(
+        client.get_instructor_earnings(&instructor, &token_id),
+        (price - fee_old) + (price - fee_new)
+    );
+    assert_eq!(token_client.balance(&student_after), minted - price);
+    assert_eq!(token_client.balance(&bystander), minted);
+}
+
+#[test]
+fn test_update_default_fee_zero_boundary_applies_to_new_enrollments() {
+    let (env, contract_id, token_id, admin, _sec_admin, treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let token_client = token::Client::new(&env, &token_id);
+
+    let price: i128 = 1_000_000_000;
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "RETRO-ZERO",
+        price,
+    );
+
+    // 0% boundary: the platform takes nothing, instructor gets the full price.
+    client.update_default_fee(&admin, &0u32);
+    let student = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token_id).mint(&student, &price);
+    client.enroll(&student, &String::from_str(&env, "RETRO-ZERO"));
+    assert_eq!(token_client.balance(&treasury), 0);
+    assert_eq!(client.get_instructor_earnings(&instructor, &token_id), price);
+}
+
+#[test]
+fn test_update_default_fee_rejected_calls_leave_fee_unchanged() {
+    let (env, contract_id, _token_id, admin, _sec_admin, _treasury, _instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let outsider = Address::generate(&env);
+
+    // Non-admin caller, out-of-range value, and same-value update all fail.
+    assert!(client.try_update_default_fee(&outsider, &30u32).is_err());
+    assert!(client.try_update_default_fee(&admin, &101u32).is_err());
+    assert!(client.try_update_default_fee(&admin, &20u32).is_err());
+
+    assert_eq!(client.get_platform_fee(&admin), 20);
+}
+
+// ============================================================
 // ISSUE #176 — transfer_admin cooldown between consecutive calls
 // ============================================================
 
