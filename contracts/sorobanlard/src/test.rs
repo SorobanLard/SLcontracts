@@ -4293,6 +4293,60 @@ fn test_batch_enroll_large_unique_batch_succeeds() {
 }
 
 #[test]
+fn test_batch_enroll_max_batch_size_boundary_charges_exactly_and_over_limit_changes_nothing() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let token = token::Client::new(&env, &token_id);
+
+    let student = Address::generate(&env);
+    let bystander = Address::generate(&env);
+    let price: i128 = 100_000_000;
+    token::StellarAssetClient::new(&env, &token_id).mint(&student, &10_000_000_000);
+    token::StellarAssetClient::new(&env, &token_id).mint(&bystander, &1_000);
+
+    client.update_max_courses_limit(&admin, &100u32);
+
+    let max = SorobanLardContract::MAX_BATCH_SIZE;
+    let mut course_ids = soroban_sdk::Vec::new(&env);
+    for i in 0..=max {
+        let course_id = format!("COURSE-BATCH-BOUNDARY-{}", i);
+        register_and_approve_course(
+            &env,
+            &client,
+            &token_id,
+            &admin,
+            &instructor,
+            &course_id,
+            price,
+        );
+        course_ids.push_back(String::from_str(&env, &course_id));
+    }
+
+    // One over the limit: rejected, nothing enrolled, no funds moved.
+    let balance_before = token.balance(&student);
+    assert!(client.try_batch_enroll(&student, &course_ids).is_err());
+    assert_eq!(token.balance(&student), balance_before);
+    for i in 0..=max {
+        let id = String::from_str(&env, &format!("COURSE-BATCH-BOUNDARY-{}", i));
+        assert!(!client.is_enrolled(&student, &id));
+    }
+
+    // Exactly MAX_BATCH_SIZE: succeeds and charges exactly max * price.
+    course_ids.pop_back();
+    assert_eq!(course_ids.len(), max);
+    client.batch_enroll(&student, &course_ids);
+    assert_eq!(token.balance(&student), balance_before - price * max as i128);
+    for i in 0..max {
+        let id = String::from_str(&env, &format!("COURSE-BATCH-BOUNDARY-{}", i));
+        assert!(client.is_enrolled(&student, &id));
+    }
+    // The course past the limit and unrelated accounts are untouched.
+    let extra = String::from_str(&env, &format!("COURSE-BATCH-BOUNDARY-{}", max));
+    assert!(!client.is_enrolled(&student, &extra));
+    assert_eq!(token.balance(&bystander), 1_000);
+}
+
+#[test]
 #[should_panic(expected = "duplicate course in batch")]
 fn test_batch_enroll_rejects_duplicate_in_large_batch() {
     let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
