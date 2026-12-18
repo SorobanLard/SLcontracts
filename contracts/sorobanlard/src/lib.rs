@@ -1932,6 +1932,11 @@ impl SorobanLardContract {
     /// Instructor or admin updates course details (e.g. price, capacity).
     /// Increments the course version so prior student enrollments remain bound to
     /// their original enrollment terms.
+    ///
+    /// A price change applies only to enrollments created after the update. Existing
+    /// enrollments keep their recorded `amount_paid`, `platform_amount`,
+    /// `instructor_amount` and `course_version`, and refunds are computed from
+    /// `amount_paid`, so they are unaffected by the new price.
     pub fn update_course(
         env: Env,
         caller: Address,
