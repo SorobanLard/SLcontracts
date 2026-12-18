@@ -4285,6 +4285,11 @@ impl SorobanLardContract {
 
     /// Returns the number of enrollments a student has ever created on the
     /// platform. Zero means their next enrollment is as a new customer.
+    ///
+    /// The counter is monotonic: it increases by one on each `enroll` and
+    /// `re_enroll`, and is never decremented, including on refund or course
+    /// archival. A refunded student therefore does not become a new customer
+    /// again.
     pub fn get_student_enrollment_count(env: Env, student: Address) -> u32 {
         Self::get_student_enrollment_count_internal(&env, &student)
     }
