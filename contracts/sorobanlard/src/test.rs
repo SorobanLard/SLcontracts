@@ -9621,6 +9621,110 @@ fn test_enroll_blocked_when_prerequisite_certificate_revoked() {
     client.enroll(&student, &course_b);
 }
 
+#[test]
+#[should_panic(expected = "prerequisite course not completed")]
+fn test_enroll_blocked_when_only_some_prerequisites_completed() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    let student = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token_id).mint(&student, &100_000_000_000);
+
+    for id in ["COURSE-PREREQ-A", "COURSE-PREREQ-B", "COURSE-PREREQ-C"] {
+        register_and_approve_course(&env, &client, &token_id, &admin, &instructor, id, 100_000_000);
+    }
+
+    let course_a = String::from_str(&env, "COURSE-PREREQ-A");
+    let course_b = String::from_str(&env, "COURSE-PREREQ-B");
+    let course_c = String::from_str(&env, "COURSE-PREREQ-C");
+
+    let mut prereqs = soroban_sdk::Vec::new(&env);
+    prereqs.push_back(course_a.clone());
+    prereqs.push_back(course_b.clone());
+    client.set_prerequisite_courses(&instructor, &course_c, &prereqs);
+
+    // Satisfy only the first of the two prerequisites.
+    client.enroll(&student, &course_a);
+    client.mark_completed(
+        &admin,
+        &student,
+        &course_a,
+        &Some(String::from_str(&env, "evidence")),
+    );
+    client.issue_certificate(
+        &admin,
+        &student,
+        &course_a,
+        &String::from_str(&env, "CERT-PREREQ-A"),
+        &String::from_str(&env, "Course A"),
+        &get_enrollment_ref(&env, &client, &student, "COURSE-PREREQ-A"),
+        &None,
+        &None,
+    );
+
+    client.enroll(&student, &course_c);
+}
+
+#[test]
+fn test_clearing_prerequisites_allows_enrollment_and_leaves_other_courses_unchanged() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    let student = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token_id).mint(&student, &100_000_000_000);
+
+    for id in ["COURSE-PREREQ-A", "COURSE-PREREQ-B", "COURSE-PREREQ-C"] {
+        register_and_approve_course(&env, &client, &token_id, &admin, &instructor, id, 100_000_000);
+    }
+
+    let course_a = String::from_str(&env, "COURSE-PREREQ-A");
+    let course_b = String::from_str(&env, "COURSE-PREREQ-B");
+    let course_c = String::from_str(&env, "COURSE-PREREQ-C");
+
+    let mut prereqs = soroban_sdk::Vec::new(&env);
+    prereqs.push_back(course_a.clone());
+    client.set_prerequisite_courses(&instructor, &course_b, &prereqs);
+    client.set_prerequisite_courses(&instructor, &course_c, &prereqs);
+
+    // Admin clears course B's prerequisites with an empty list.
+    client.set_prerequisite_courses(&admin, &course_b, &soroban_sdk::Vec::new(&env));
+
+    assert_eq!(
+        client
+            .get_course(&course_b)
+            .unwrap()
+            .prerequisite_course_ids
+            .len(),
+        0
+    );
+    // Other courses' prerequisites are untouched.
+    assert_eq!(
+        client
+            .get_course(&course_c)
+            .unwrap()
+            .prerequisite_course_ids
+            .len(),
+        1
+    );
+    assert_eq!(
+        client
+            .get_course(&course_a)
+            .unwrap()
+            .prerequisite_course_ids
+            .len(),
+        0
+    );
+
+    // Enrollment into B now succeeds without completing A; C is still gated.
+    let token = token::Client::new(&env, &token_id);
+    let balance_before = token.balance(&student);
+    client.enroll(&student, &course_b);
+    assert!(client.is_enrolled(&student, &course_b));
+    assert!(!client.is_enrolled(&student, &course_a));
+    assert!(!client.is_enrolled(&student, &course_c));
+    assert!(token.balance(&student) < balance_before);
+}
+
 // ============================================================
 // CERTIFICATE REVOKE-THEN-REISSUE TESTS
 // ============================================================
