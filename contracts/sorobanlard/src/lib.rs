@@ -1633,6 +1633,17 @@ impl SorobanLardContract {
     /// previous instructor, and all other course state are left untouched.
     /// The course is neither archived nor re-registered.
     ///
+    /// Instructor indexes are updated as part of the transfer:
+    /// - the previous instructor's `InstructorCourseCount` is decremented, and
+    ///   `InstructorPendingCourseCount` is decremented too if the course is Pending;
+    /// - the new instructor's counts are incremented under the same limits that
+    ///   `register_course` enforces;
+    /// - the course id is appended to the new instructor's `InstructorCourseList`.
+    ///   The previous instructor's list is append-only and keeps the course.
+    ///
+    /// The new instructor is not added to the global instructor registry by
+    /// this call; they are listed on their first course registration.
+    ///
     /// # Arguments
     /// - `instructor`     — current course instructor (must sign)
     /// - `admin`          — platform admin (must sign; co-approval)
