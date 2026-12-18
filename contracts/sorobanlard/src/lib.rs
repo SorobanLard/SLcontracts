@@ -2267,6 +2267,11 @@ impl SorobanLardContract {
     /// Only the course instructor or the platform admin may call this.
     /// The course must not be Archived.
     ///
+    /// Passing `None` removes a previously set cap, even after the course has
+    /// already issued certificates. `certificates_issued` and the
+    /// `CourseCertificates` index are left unchanged, and later issuance is
+    /// uncapped until a new limit is set.
+    ///
     /// # Arguments
     /// - `caller`       — instructor or admin address (must sign)
     /// - `course_id`    — the course whose certificate limit is being set

@@ -231,7 +231,10 @@ TTL extension.
 
 `CourseCertificates(course_id)` is an append-only index. Setting
 `max_certificates` to `Some(n)` caps issuance and the index at `n`; with
-`max_certificates = None`, there is no contract-level cap. The test
+`max_certificates = None`, there is no contract-level cap. Removing a cap by
+setting it back to `None` is allowed even after certificates have been issued;
+`certificates_issued` and the index are kept as they are, and later issuance is
+uncapped. The test
 `benchmark_bulk_revoke_course_certificates_100_items` measures CPU and memory
 cost for revoking 100 indexed certificates. Run it with:
 
