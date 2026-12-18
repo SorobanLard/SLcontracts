@@ -5298,6 +5298,12 @@ impl SorobanLardContract {
     /// - The student has never enrolled in this course
     /// - The enrollment record has exceeded its TTL and been garbage collected
     ///
+    /// Archiving a course does not remove enrollment records that are still
+    /// stored under `Enrollment`, so they remain readable after `archive_course()`.
+    /// The course lookup falls back to the archived record, so the same
+    /// authorization rules apply. Enrollments refunded during archival were moved
+    /// to `EnrollmentHistory` and return `None` here; use `get_enrollment_history()`.
+    ///
     /// To check only existence without retrieving data, use `is_enrolled()`.
     pub fn get_enrollment(
         env: Env,
