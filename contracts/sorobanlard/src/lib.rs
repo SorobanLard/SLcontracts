@@ -1638,6 +1638,12 @@ impl SorobanLardContract {
     /// - `admin`          — platform admin (must sign; co-approval)
     /// - `course_id`      — the course to transfer
     /// - `new_instructor` — address that will become the course instructor
+    ///
+    /// # Events
+    /// Emits `("course_transferred", course_id)` with the data tuple
+    /// `(course_id, previous_instructor, new_instructor, admin, ledger_sequence)`.
+    /// `previous_instructor` is the owner before the call and `new_instructor`
+    /// is the owner after it.
     pub fn transfer_course(
         env: Env,
         instructor: Address,
