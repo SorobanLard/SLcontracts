@@ -1492,6 +1492,12 @@ impl SorobanLardContract {
     pub fn set_high_value_course_threshold(env: Env, admin: Address, threshold: i128) {
         admin.require_auth();
         Self::require_admin(&env, &admin, "set_high_value_course_threshold");
+
+        // A negative threshold would make every course (price >= 0) high-value.
+        if threshold < 0 {
+            panic!("threshold cannot be negative");
+        }
+
         env.storage()
             .instance()
             .set(&DataKey2::HighValueCourseThreshold, &threshold);
