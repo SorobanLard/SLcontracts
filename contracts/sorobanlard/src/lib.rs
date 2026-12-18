@@ -2360,6 +2360,7 @@ impl SorobanLardContract {
     /// - If `course_ids` is empty
     /// - If `course_ids` contains duplicates
     /// - If `course_ids.len()` exceeds `MAX_BATCH_SIZE`
+    /// - If the batch would push total active enrollments past the platform cap
     /// - If any course fails validation
     pub fn batch_enroll(env: Env, student: Address, course_ids: Vec<String>) {
         student.require_auth();
@@ -2385,6 +2386,26 @@ impl SorobanLardContract {
                 panic!("duplicate course in batch");
             }
             seen.set(id, true);
+        }
+
+        // The platform-wide cap counts every active enrollment, and
+        // TotalActiveEnrollments is only bumped during the enroll pass below.
+        // Per-course validation therefore sees the same headroom for every
+        // course, so the whole batch must fit under the cap up front or the
+        // batch could overshoot it.
+        if let Some(platform_cap) = env
+            .storage()
+            .instance()
+            .get::<DataKey, u32>(&DataKey::PlatformEnrollmentCap)
+        {
+            let total_active: u32 = env
+                .storage()
+                .instance()
+                .get(&DataKey::TotalActiveEnrollments)
+                .unwrap_or(0);
+            if total_active.saturating_add(course_ids.len()) > platform_cap {
+                panic!("platform has reached maximum total enrollment capacity");
+            }
         }
 
         // Validate every course before any mutation. Each validated Course
