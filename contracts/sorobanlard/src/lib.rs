@@ -3815,9 +3815,12 @@ impl SorobanLardContract {
     /// Student challenges a pending certificate revocation.
     ///
     /// During the configured challenge period (measured in ledger sequences),
-    /// the certificate holder may dispute a pending revocation. If the challenge
-    /// is submitted before the revocation deadline, the pending revocation is
-    /// cancelled and the certificate is restored to a valid state.
+    /// the certificate holder may dispute a pending revocation. The window is
+    /// half-open: the deadline is `revocation_ledger + challenge_period`, and a
+    /// challenge is accepted only while the current ledger sequence is strictly
+    /// less than that deadline. A challenge submitted at or after the deadline
+    /// panics. If the challenge is accepted, the pending revocation is cancelled
+    /// and the certificate is restored to a valid state.
     ///
     /// # Arguments
     /// - `student`        — must be the certificate holder
