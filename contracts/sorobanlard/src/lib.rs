@@ -4786,6 +4786,14 @@ impl SorobanLardContract {
                 .get::<DataKey, Enrollment>(&enrollment_key)
                 .unwrap_or_else(|| panic!("enrollment not found"));
 
+            // A refund request can stay Pending while the student completes the
+            // course. mark_completed() has already decremented the active counters
+            // for such an enrollment, so refunding it here would decrement them a
+            // second time and pay out for a completed enrollment.
+            if enrollment.completed {
+                panic!("cannot refund completed enrollment");
+            }
+
             // Use the split actually applied at enroll()/re_enroll() time
             // (persisted on the enrollment record) rather than recomputing
             // it from course.platform_fee_percent, which is never consulted
