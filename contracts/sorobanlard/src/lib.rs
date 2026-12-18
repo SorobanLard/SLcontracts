@@ -2096,6 +2096,13 @@ impl SorobanLardContract {
     /// If set to a past ledger sequence, the course will be treated as expired
     /// and new enrollments will be rejected via validate_enrollment() and re_enroll().
     ///
+    /// Boundary: enrollment is rejected once `ledger.sequence() >= expires_at_ledger`,
+    /// so the expiry ledger itself is already closed to new enrollments. `None` clears
+    /// the expiry. Only the stored `expires_at_ledger` field is changed; enrollments,
+    /// balances and other course fields are left untouched. Panics with "unauthorized"
+    /// for callers that are neither the instructor nor an admin, and fail for frozen
+    /// instructors and archived courses.
+    ///
     /// # Arguments
     /// - `caller`              — must be the course instructor or admin
     /// - `course_id`           — the course to update
