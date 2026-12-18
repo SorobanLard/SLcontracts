@@ -4279,6 +4279,9 @@ impl SorobanLardContract {
     }
 
     /// Returns whether a token is classified as BTC/ETH-denominated.
+    /// Returns `false` for tokens never classified via `set_token_btc_eth`,
+    /// and for tokens removed from the whitelist (`remove_approved_token`
+    /// clears the classification along with the approval).
     pub fn is_btc_eth_token(env: Env, token: Address) -> bool {
         Self::is_btc_eth_token_internal(&env, &token)
     }
