@@ -9621,6 +9621,282 @@ fn test_enroll_blocked_when_prerequisite_certificate_revoked() {
     client.enroll(&student, &course_b);
 }
 
+/// Enroll `student` in `course_id`, mark it completed and issue a certificate.
+fn complete_and_certify_prereq(
+    env: &Env,
+    client: &SorobanLardContractClient,
+    admin: &Address,
+    student: &Address,
+    course_id: &str,
+    cert_id: &str,
+) {
+    client.enroll(student, &String::from_str(env, course_id));
+    client.mark_completed(
+        admin,
+        student,
+        &String::from_str(env, course_id),
+        &Some(String::from_str(env, "evidence")),
+    );
+    client.issue_certificate(
+        admin,
+        student,
+        &String::from_str(env, course_id),
+        &String::from_str(env, cert_id),
+        &String::from_str(env, "Course"),
+        &get_enrollment_ref(env, client, student, course_id),
+        &None,
+        &None,
+    );
+}
+
+#[test]
+fn test_enroll_succeeds_only_when_all_multiple_prerequisites_certified() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+
+    let student = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token_id).mint(&student, &100_000_000_000);
+
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-MULTI-PREREQ-A",
+        100_000_000,
+    );
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-MULTI-PREREQ-C",
+        100_000_000,
+    );
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-MULTI-PREREQ-B",
+        100_000_000,
+    );
+
+    let course_b = String::from_str(&env, "COURSE-MULTI-PREREQ-B");
+    let mut prereqs = soroban_sdk::Vec::new(&env);
+    prereqs.push_back(String::from_str(&env, "COURSE-MULTI-PREREQ-A"));
+    prereqs.push_back(String::from_str(&env, "COURSE-MULTI-PREREQ-C"));
+    client.set_prerequisite_courses(&instructor, &course_b, &prereqs);
+
+    complete_and_certify_prereq(
+        &env,
+        &client,
+        &admin,
+        &student,
+        "COURSE-MULTI-PREREQ-A",
+        "CERT-MULTI-A",
+    );
+    complete_and_certify_prereq(
+        &env,
+        &client,
+        &admin,
+        &student,
+        "COURSE-MULTI-PREREQ-C",
+        "CERT-MULTI-C",
+    );
+
+    client.enroll(&student, &course_b);
+    assert!(client.is_enrolled(&student, &course_b));
+}
+
+#[test]
+fn test_enroll_blocked_when_later_multiple_prerequisite_missing_and_state_unchanged() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let token_client = token::Client::new(&env, &token_id);
+
+    let student = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token_id).mint(&student, &100_000_000_000);
+
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-MULTI-PREREQ-A",
+        100_000_000,
+    );
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-MULTI-PREREQ-C",
+        100_000_000,
+    );
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-MULTI-PREREQ-B",
+        100_000_000,
+    );
+
+    let course_b = String::from_str(&env, "COURSE-MULTI-PREREQ-B");
+    let mut prereqs = soroban_sdk::Vec::new(&env);
+    prereqs.push_back(String::from_str(&env, "COURSE-MULTI-PREREQ-A"));
+    prereqs.push_back(String::from_str(&env, "COURSE-MULTI-PREREQ-C"));
+    client.set_prerequisite_courses(&instructor, &course_b, &prereqs);
+
+    // Only the first prerequisite is certified; the second is never taken.
+    complete_and_certify_prereq(
+        &env,
+        &client,
+        &admin,
+        &student,
+        "COURSE-MULTI-PREREQ-A",
+        "CERT-MULTI-A",
+    );
+    let balance_before = token_client.balance(&student);
+
+    let res = client.try_enroll(&student, &course_b);
+    assert!(res.is_err(), "enroll must fail when any prerequisite is missing");
+
+    // Rejected enrollment must not change the student's enrollments or balance.
+    assert!(!client.is_enrolled(&student, &course_b));
+    assert_eq!(token_client.balance(&student), balance_before);
+    assert!(client.is_enrolled(
+        &student,
+        &String::from_str(&env, "COURSE-MULTI-PREREQ-A")
+    ));
+}
+
+#[test]
+fn test_enroll_blocked_when_earlier_multiple_prerequisite_missing() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let token_client = token::Client::new(&env, &token_id);
+
+    let student = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token_id).mint(&student, &100_000_000_000);
+
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-MULTI-PREREQ-A",
+        100_000_000,
+    );
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-MULTI-PREREQ-C",
+        100_000_000,
+    );
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-MULTI-PREREQ-B",
+        100_000_000,
+    );
+
+    let course_b = String::from_str(&env, "COURSE-MULTI-PREREQ-B");
+    let mut prereqs = soroban_sdk::Vec::new(&env);
+    prereqs.push_back(String::from_str(&env, "COURSE-MULTI-PREREQ-A"));
+    prereqs.push_back(String::from_str(&env, "COURSE-MULTI-PREREQ-C"));
+    client.set_prerequisite_courses(&instructor, &course_b, &prereqs);
+
+    // Only the second prerequisite is certified; the first is never taken.
+    complete_and_certify_prereq(
+        &env,
+        &client,
+        &admin,
+        &student,
+        "COURSE-MULTI-PREREQ-C",
+        "CERT-MULTI-C",
+    );
+    let balance_before = token_client.balance(&student);
+
+    let res = client.try_enroll(&student, &course_b);
+    assert!(res.is_err(), "enroll must fail when the first prerequisite is missing");
+
+    assert!(!client.is_enrolled(&student, &course_b));
+    assert_eq!(token_client.balance(&student), balance_before);
+}
+
+#[test]
+fn test_enroll_blocked_when_prerequisite_certificate_belongs_to_other_student() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let token_client = token::Client::new(&env, &token_id);
+
+    let certified_student = Address::generate(&env);
+    let student = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token_id).mint(&certified_student, &100_000_000_000);
+    token::StellarAssetClient::new(&env, &token_id).mint(&student, &100_000_000_000);
+
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-PREREQ-A",
+        100_000_000,
+    );
+    register_and_approve_course(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "COURSE-PREREQ-B",
+        100_000_000,
+    );
+
+    let course_b = String::from_str(&env, "COURSE-PREREQ-B");
+    let mut prereqs = soroban_sdk::Vec::new(&env);
+    prereqs.push_back(String::from_str(&env, "COURSE-PREREQ-A"));
+    client.set_prerequisite_courses(&instructor, &course_b, &prereqs);
+
+    // Another student holds the certificate; `student` has no completion of their own.
+    complete_and_certify_prereq(
+        &env,
+        &client,
+        &admin,
+        &certified_student,
+        "COURSE-PREREQ-A",
+        "CERT-OTHER-STUDENT-A",
+    );
+    let balance_before = token_client.balance(&student);
+
+    let res = client.try_enroll(&student, &course_b);
+    assert!(res.is_err(), "another student's certificate must not satisfy the prerequisite");
+
+    // The other student's record and balance are untouched by the rejected attempt.
+    assert!(!client.is_enrolled(&student, &course_b));
+    assert_eq!(token_client.balance(&student), balance_before);
+    assert!(client.is_enrolled(
+        &certified_student,
+        &String::from_str(&env, "COURSE-PREREQ-A")
+    ));
+}
+
 // ============================================================
 // CERTIFICATE REVOKE-THEN-REISSUE TESTS
 // ============================================================
