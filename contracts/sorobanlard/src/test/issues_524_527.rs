@@ -253,3 +253,98 @@ fn test_fz_526_by_student_keeps_resolved_cases_and_leaves_others_unchanged() {
         DisputeStatus::Open
     );
 }
+
+// ── #525: get_arbitration_cases_by_course ─────────────────────────────────────
+
+/// A course query returns exactly the cases opened for that course, in
+/// escalation order, and none from other courses.
+#[test]
+fn test_fz_525_by_course_returns_only_matching_course_cases() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let alice = setup_arbitration(
+        &env, &client, &token_id, &admin, &instructor, "FZ-525-A", FZ_FEE,
+    );
+    fz_course(&env, &client, &token_id, &admin, &instructor, "FZ-525-B");
+    fz_course(&env, &client, &token_id, &admin, &instructor, "FZ-525-C");
+    let (a, b, c) = (
+        String::from_str(&env, "FZ-525-A"),
+        String::from_str(&env, "FZ-525-B"),
+        String::from_str(&env, "FZ-525-C"),
+    );
+    let bob = fz_student(&env, &client, &token_id, "FZ-525-A");
+    client.enroll(&alice, &b);
+    client.enroll(&bob, &b);
+
+    client.escalate_to_arbitration(&alice, &a);
+    client.escalate_to_arbitration(&alice, &b);
+    client.escalate_to_arbitration(&bob, &a);
+    client.escalate_to_arbitration(&bob, &b);
+
+    let a_cases = client.get_arbitration_cases_by_course(&a);
+    assert_eq!(a_cases.len(), 2);
+    assert_eq!(a_cases.get(0).unwrap().caller, alice);
+    assert_eq!(a_cases.get(1).unwrap().caller, bob);
+    for case in a_cases.iter() {
+        assert_eq!(case.course_id, a);
+    }
+
+    let b_cases = client.get_arbitration_cases_by_course(&b);
+    assert_eq!(b_cases.len(), 2);
+    assert_eq!(b_cases.get(0).unwrap().caller, alice);
+    assert_eq!(b_cases.get(1).unwrap().caller, bob);
+    for case in b_cases.iter() {
+        assert_eq!(case.course_id, b);
+    }
+
+    // A course without disputes and an unknown course give empty lists.
+    assert_eq!(client.get_arbitration_cases_by_course(&c).len(), 0);
+    let unknown = String::from_str(&env, "FZ-525-NONE");
+    assert_eq!(client.get_arbitration_cases_by_course(&unknown).len(), 0);
+}
+
+/// Resolving or auto-refunding a case keeps it in the course list with its new
+/// status, and cases of other courses are unchanged.
+#[test]
+fn test_fz_525_by_course_reflects_status_changes_without_touching_other_courses() {
+    let (env, contract_id, token_id, admin, sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let alice = setup_arbitration(
+        &env, &client, &token_id, &admin, &instructor, "FZ-525-D", FZ_FEE,
+    );
+    fz_course(&env, &client, &token_id, &admin, &instructor, "FZ-525-E");
+    let (d, e) = (
+        String::from_str(&env, "FZ-525-D"),
+        String::from_str(&env, "FZ-525-E"),
+    );
+    let bob = fz_student(&env, &client, &token_id, "FZ-525-D");
+    client.enroll(&alice, &e);
+
+    client.escalate_to_arbitration(&alice, &d);
+    client.escalate_to_arbitration(&bob, &d);
+    client.escalate_to_arbitration(&alice, &e);
+    let e_before = client.get_arbitration_cases_by_course(&e);
+
+    env.mock_all_auths_allowing_non_root_auth();
+    client.resolve_arbitration(
+        &admin,
+        &sec_admin,
+        &alice,
+        &d,
+        &false,
+        &String::from_str(&env, "INSTRUCTOR_WON"),
+    );
+    let opened = client.get_arbitration_case(&bob, &d).unwrap().opened_at_ledger;
+    fz_set_ledger(
+        &env,
+        opened + SorobanLardContract::ARBITRATION_TIMEOUT_LEDGERS,
+    );
+    client.claim_arbitration_timeout(&bob, &d);
+
+    let d_cases = client.get_arbitration_cases_by_course(&d);
+    assert_eq!(d_cases.len(), 2);
+    assert_eq!(d_cases.get(0).unwrap().status, DisputeStatus::ResolvedForInstructor);
+    assert_eq!(d_cases.get(1).unwrap().status, DisputeStatus::AutoRefunded);
+    assert_eq!(client.get_arbitration_cases_by_course(&e), e_before);
+    assert_eq!(e_before.get(0).unwrap().status, DisputeStatus::Open);
+}
