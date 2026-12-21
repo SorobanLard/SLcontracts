@@ -342,3 +342,159 @@ fn mk_534_unknown_certificate_rejected() {
     let student = Address::generate(&env);
     client.challenge_revocation(&student, &String::from_str(&env, "MK-534-NONE"));
 }
+
+// ── #535: certificate state after a successful revocation challenge ──────────
+
+/// A successful challenge clears every revocation field and the certificate
+/// verifies again; identity and expiry fields are preserved.
+#[test]
+fn mk_535_state_restored_after_challenge() {
+    let (env, contract_id, token_id, admin, _sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let expiry = env.ledger().sequence() + 100_000;
+    let (student, _c, cert_id) = mk_issue(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "MK-535-A",
+        Some(expiry),
+    );
+    let original = client.get_certificate(&admin, &cert_id);
+    client.revoke_certificate(&admin, &cert_id, &String::from_str(&env, "TEST"));
+    let pending = client.get_certificate(&admin, &cert_id);
+    assert!(pending.revoked);
+    assert!(pending.revocation_deadline.is_some());
+
+    client.challenge_revocation(&student, &cert_id);
+
+    let cert = client.get_certificate(&admin, &cert_id);
+    assert!(!cert.revoked);
+    assert!(cert.revoked_by.is_none());
+    assert!(cert.revocation_ledger.is_none());
+    assert!(cert.revocation_reason.is_none());
+    assert!(cert.revocation_deadline.is_none());
+    assert_eq!(cert.id, original.id);
+    assert_eq!(cert.student, original.student);
+    assert_eq!(cert.issued_at_ledger, original.issued_at_ledger);
+    assert_eq!(cert.expires_at_ledger, Some(expiry));
+    assert!(client.verify_certificate(&cert_id));
+}
+
+/// The challenge boundary is half-open: the last accepted ledger is
+/// `deadline - 1`.
+#[test]
+fn mk_535_challenge_accepted_at_last_ledger_before_deadline() {
+    let (env, contract_id, token_id, admin, _sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let (student, _c, cert_id) = mk_issue(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "MK-535-B",
+        None,
+    );
+    client.revoke_certificate(&admin, &cert_id, &String::from_str(&env, "TEST"));
+    let deadline = client
+        .get_certificate(&admin, &cert_id)
+        .revocation_deadline
+        .unwrap();
+
+    mk_set_ledger(&env, deadline - 1);
+    client.challenge_revocation(&student, &cert_id);
+    assert!(!client.get_certificate(&admin, &cert_id).revoked);
+}
+
+/// A challenge at exactly the deadline is rejected.
+#[test]
+#[should_panic(expected = "revocation challenge period has expired")]
+fn mk_535_challenge_rejected_at_deadline() {
+    let (env, contract_id, token_id, admin, _sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let (student, _c, cert_id) = mk_issue(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "MK-535-C",
+        None,
+    );
+    client.revoke_certificate(&admin, &cert_id, &String::from_str(&env, "TEST"));
+    let deadline = client
+        .get_certificate(&admin, &cert_id)
+        .revocation_deadline
+        .unwrap();
+
+    mk_set_ledger(&env, deadline);
+    client.challenge_revocation(&student, &cert_id);
+}
+
+/// After a successful challenge the certificate can be revoked again (fresh
+/// pending state), and a second challenge without a new revocation is rejected.
+#[test]
+fn mk_535_can_be_revoked_again_after_challenge() {
+    let (env, contract_id, token_id, admin, _sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let (student, _c, cert_id) = mk_issue(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "MK-535-D",
+        None,
+    );
+    client.revoke_certificate(&admin, &cert_id, &String::from_str(&env, "FIRST"));
+    client.challenge_revocation(&student, &cert_id);
+    assert!(client.try_challenge_revocation(&student, &cert_id).is_err());
+
+    client.revoke_certificate(&admin, &cert_id, &String::from_str(&env, "SECOND"));
+    let cert = client.get_certificate(&admin, &cert_id);
+    assert!(cert.revoked);
+    assert_eq!(
+        cert.revocation_reason,
+        Some(String::from_str(&env, "SECOND"))
+    );
+}
+
+/// Challenging one certificate does not alter another student's pending
+/// revocation, nor the student's enrollment record.
+#[test]
+fn mk_535_other_certificates_and_enrollment_unchanged() {
+    let (env, contract_id, token_id, admin, _sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let (student, course_id, cert_id) = mk_issue(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "MK-535-E",
+        None,
+    );
+    let (_other, _c2, other_cert) = mk_issue(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "MK-535-E2",
+        None,
+    );
+    client.revoke_certificate(&admin, &cert_id, &String::from_str(&env, "TEST"));
+    client.revoke_certificate(&admin, &other_cert, &String::from_str(&env, "TEST"));
+    let other_before = client.get_certificate(&admin, &other_cert);
+
+    client.challenge_revocation(&student, &cert_id);
+
+    let other_after = client.get_certificate(&admin, &other_cert);
+    assert!(other_after.revoked);
+    assert_eq!(other_after.revocation_deadline, other_before.revocation_deadline);
+    let enrollment = client.get_enrollment(&student, &student, &course_id).unwrap();
+    assert!(enrollment.certificate_issued);
+    assert_eq!(enrollment.certificate_id, Some(cert_id));
+}
