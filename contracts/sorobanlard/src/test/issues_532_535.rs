@@ -228,3 +228,117 @@ fn mk_533_pending_revocation_branch_is_independent_of_expiry_field() {
     mk_set_ledger(&env, expiry + 1);
     assert!(client.verify_certificate(&cert_id));
 }
+
+// ── #534: challenge_revocation requires the certificate's student ────────────
+
+/// The certificate's own student can challenge a pending revocation.
+#[test]
+fn mk_534_holder_can_challenge() {
+    let (env, contract_id, token_id, admin, _sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let (student, _c, cert_id) = mk_issue(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "MK-534-A",
+        None,
+    );
+    client.revoke_certificate(&admin, &cert_id, &String::from_str(&env, "TEST"));
+    client.challenge_revocation(&student, &cert_id);
+    assert!(!client.get_certificate(&student, &cert_id).revoked);
+}
+
+/// A different student cannot challenge, and the pending revocation is intact.
+#[test]
+#[should_panic(expected = "only the certificate holder may challenge a revocation")]
+fn mk_534_other_student_rejected() {
+    let (env, contract_id, token_id, admin, _sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let (_student, _c, cert_id) = mk_issue(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "MK-534-B",
+        None,
+    );
+    client.revoke_certificate(&admin, &cert_id, &String::from_str(&env, "TEST"));
+    let (other, _c2, _cert2) = mk_issue(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "MK-534-B2",
+        None,
+    );
+    client.challenge_revocation(&other, &cert_id);
+}
+
+/// The admin and the instructor are not the certificate's student, so neither
+/// may challenge.
+#[test]
+#[should_panic(expected = "only the certificate holder may challenge a revocation")]
+fn mk_534_admin_rejected() {
+    let (env, contract_id, token_id, admin, _sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let (_student, _c, cert_id) = mk_issue(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "MK-534-C",
+        None,
+    );
+    client.revoke_certificate(&admin, &cert_id, &String::from_str(&env, "TEST"));
+    client.challenge_revocation(&admin, &cert_id);
+}
+
+/// A rejected challenge by a non-holder leaves the revocation untouched, and
+/// another student's certificate is never affected.
+#[test]
+fn mk_534_rejected_challenge_leaves_state_unchanged() {
+    let (env, contract_id, token_id, admin, _sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let (_student, _c, cert_id) = mk_issue(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "MK-534-D",
+        None,
+    );
+    let (other, _c2, other_cert) = mk_issue(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "MK-534-D2",
+        None,
+    );
+    client.revoke_certificate(&admin, &cert_id, &String::from_str(&env, "TEST"));
+    let before = client.get_certificate(&admin, &cert_id);
+
+    assert!(client.try_challenge_revocation(&other, &cert_id).is_err());
+
+    let after = client.get_certificate(&admin, &cert_id);
+    assert_eq!(after.revoked, before.revoked);
+    assert_eq!(after.revocation_deadline, before.revocation_deadline);
+    assert!(!client.get_certificate(&admin, &other_cert).revoked);
+}
+
+/// Challenging an unknown certificate ID is rejected.
+#[test]
+#[should_panic(expected = "certificate not found")]
+fn mk_534_unknown_certificate_rejected() {
+    let (env, contract_id, _token_id, _admin, _sec, _treasury, _instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let student = Address::generate(&env);
+    client.challenge_revocation(&student, &String::from_str(&env, "MK-534-NONE"));
+}
