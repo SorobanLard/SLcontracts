@@ -304,3 +304,97 @@ fn rdj_529_unknown_case_rejected_for_admin_pair() {
         .is_err());
     assert_eq!(tok.balance(&contract_id), before);
 }
+
+// ── #528 claim_arbitration_timeout idempotency after settlement ──────────────
+
+/// A second timeout claim after a successful one fails and refunds nothing
+/// more; the case stays AutoRefunded.
+#[test]
+fn rdj_528_second_timeout_claim_is_rejected_and_pays_nothing() {
+    let (env, contract_id, token_id, admin, _sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let tok = token::Client::new(&env, &token_id);
+    let course = "C-528-A";
+    let fee = 4_000_000i128;
+    let student = setup_arbitration(&env, &client, &token_id, &admin, &instructor, course, fee);
+    let cid = String::from_str(&env, course);
+    let start = tok.balance(&student);
+    client.escalate_to_arbitration(&student, &cid);
+    let case = client.get_arbitration_case(&student, &cid).unwrap();
+    env.ledger().with_mut(|l| {
+        l.sequence_number = case.opened_at_ledger + SorobanLardContract::ARBITRATION_TIMEOUT_LEDGERS;
+    });
+    env.mock_all_auths_allowing_non_root_auth();
+
+    client.claim_arbitration_timeout(&student, &cid);
+    assert_eq!(tok.balance(&student), start);
+    let contract_after = tok.balance(&contract_id);
+
+    assert!(client
+        .try_claim_arbitration_timeout(&student, &cid)
+        .is_err());
+    assert_eq!(tok.balance(&student), start);
+    assert_eq!(tok.balance(&contract_id), contract_after);
+    let case = client.get_arbitration_case(&student, &cid).unwrap();
+    assert_eq!(case.status, DisputeStatus::AutoRefunded);
+}
+
+/// A case already resolved by the admins cannot be claimed as a timeout, even
+/// after the window elapses, and the ruling's payout is not repeated.
+#[test]
+fn rdj_528_timeout_claim_rejected_after_admin_resolution() {
+    let (env, contract_id, token_id, admin, sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let tok = token::Client::new(&env, &token_id);
+    let course = "C-528-B";
+    let student = setup_arbitration(&env, &client, &token_id, &admin, &instructor, course, 4_000_000);
+    let cid = String::from_str(&env, course);
+    client.escalate_to_arbitration(&student, &cid);
+    rdj_resolve(&env, &client, &admin, &sec, &student, course, false);
+
+    let case = client.get_arbitration_case(&student, &cid).unwrap();
+    env.ledger().with_mut(|l| {
+        l.sequence_number = case.opened_at_ledger + SorobanLardContract::ARBITRATION_TIMEOUT_LEDGERS;
+    });
+    env.mock_all_auths_allowing_non_root_auth();
+    let student_before = tok.balance(&student);
+    let instructor_before = tok.balance(&instructor);
+    let contract_before = tok.balance(&contract_id);
+
+    assert!(client
+        .try_claim_arbitration_timeout(&student, &cid)
+        .is_err());
+    assert_eq!(tok.balance(&student), student_before);
+    assert_eq!(tok.balance(&instructor), instructor_before);
+    assert_eq!(tok.balance(&contract_id), contract_before);
+    let after = client.get_arbitration_case(&student, &cid).unwrap();
+    assert_eq!(after.status, DisputeStatus::ResolvedForInstructor);
+}
+
+/// Settling one case by timeout does not affect another open case, and a
+/// repeated claim on the settled one still leaves the other untouched.
+#[test]
+fn rdj_528_repeat_claim_leaves_other_case_untouched() {
+    let (env, contract_id, token_id, admin, _sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let tok = token::Client::new(&env, &token_id);
+    let fee = 2_000_000i128;
+    let s1 = setup_arbitration(&env, &client, &token_id, &admin, &instructor, "C-528-C", fee);
+    let s2 = setup_arbitration(&env, &client, &token_id, &admin, &instructor, "C-528-D", fee);
+    let c1 = String::from_str(&env, "C-528-C");
+    let c2 = String::from_str(&env, "C-528-D");
+    client.escalate_to_arbitration(&s1, &c1);
+    client.escalate_to_arbitration(&s2, &c2);
+    let opened = client.get_arbitration_case(&s1, &c1).unwrap().opened_at_ledger;
+    env.ledger().with_mut(|l| {
+        l.sequence_number = opened + SorobanLardContract::ARBITRATION_TIMEOUT_LEDGERS;
+    });
+    env.mock_all_auths_allowing_non_root_auth();
+
+    client.claim_arbitration_timeout(&s1, &c1);
+    let contract_after = tok.balance(&contract_id);
+    assert!(client.try_claim_arbitration_timeout(&s1, &c1).is_err());
+    assert_eq!(tok.balance(&contract_id), contract_after);
+    let other = client.get_arbitration_case(&s2, &c2).unwrap();
+    assert_eq!(other.status, DisputeStatus::Open);
+}
