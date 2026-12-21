@@ -348,3 +348,106 @@ fn test_fz_525_by_course_reflects_status_changes_without_touching_other_courses(
     assert_eq!(client.get_arbitration_cases_by_course(&e), e_before);
     assert_eq!(e_before.get(0).unwrap().status, DisputeStatus::Open);
 }
+
+// ── #524: re-escalation after a prior case is resolved ────────────────────────
+//
+// `escalate_to_arbitration` only rejects a duplicate while the existing case is
+// `Open`. After resolution (or auto-refund) the same (caller, course) may
+// escalate again: the record is overwritten and the indexes stay de-duplicated.
+
+/// While a case is open a second escalation is rejected and charges nothing.
+#[test]
+fn test_fz_524_duplicate_escalation_rejected_while_open() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let token_client = token::Client::new(&env, &token_id);
+    let student = setup_arbitration(
+        &env, &client, &token_id, &admin, &instructor, "FZ-524-A", FZ_FEE,
+    );
+    let course_id = String::from_str(&env, "FZ-524-A");
+
+    client.escalate_to_arbitration(&student, &course_id);
+    let balance = token_client.balance(&student);
+
+    assert!(client
+        .try_escalate_to_arbitration(&student, &course_id)
+        .is_err());
+    assert_eq!(token_client.balance(&student), balance);
+    assert_eq!(client.get_arbitration_cases_by_student(&student).len(), 1);
+}
+
+/// After resolution the same student may escalate again: a fresh Open case
+/// replaces the old record, a second fee is charged, and no duplicate index
+/// entries appear. Other students' cases are unchanged.
+#[test]
+fn test_fz_524_reescalation_allowed_after_resolution_overwrites_record() {
+    let (env, contract_id, token_id, admin, sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let token_client = token::Client::new(&env, &token_id);
+    let student = setup_arbitration(
+        &env, &client, &token_id, &admin, &instructor, "FZ-524-B", FZ_FEE,
+    );
+    let course_id = String::from_str(&env, "FZ-524-B");
+    let other = fz_student(&env, &client, &token_id, "FZ-524-B");
+
+    client.escalate_to_arbitration(&student, &course_id);
+    client.escalate_to_arbitration(&other, &course_id);
+    env.mock_all_auths_allowing_non_root_auth();
+    client.resolve_arbitration(
+        &admin,
+        &sec_admin,
+        &student,
+        &course_id,
+        &true,
+        &String::from_str(&env, "STUDENT_WON"),
+    );
+    assert_eq!(
+        client.get_arbitration_case(&student, &course_id).unwrap().status,
+        DisputeStatus::ResolvedForStudent
+    );
+
+    let balance = token_client.balance(&student);
+    let other_case = client.get_arbitration_case(&other, &course_id).unwrap();
+    fz_set_ledger(&env, 500);
+    client.escalate_to_arbitration(&student, &course_id);
+
+    let reopened = client.get_arbitration_case(&student, &course_id).unwrap();
+    assert_eq!(reopened.status, DisputeStatus::Open);
+    assert_eq!(reopened.opened_at_ledger, 500);
+    assert_eq!(reopened.fee_paid, FZ_FEE);
+    assert_eq!(reopened.resolved_by, None);
+    assert_eq!(token_client.balance(&student), balance - FZ_FEE);
+
+    assert_eq!(client.get_arbitration_cases_by_student(&student).len(), 1);
+    assert_eq!(client.get_arbitration_cases_by_course(&course_id).len(), 2);
+    assert_eq!(client.get_arbitration_case(&other, &course_id).unwrap(), other_case);
+
+    // The reopened case is open again, so a further duplicate is rejected.
+    assert!(client
+        .try_escalate_to_arbitration(&student, &course_id)
+        .is_err());
+}
+
+/// An auto-refunded case can likewise be escalated again.
+#[test]
+fn test_fz_524_reescalation_allowed_after_auto_refund() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let student = setup_arbitration(
+        &env, &client, &token_id, &admin, &instructor, "FZ-524-C", FZ_FEE,
+    );
+    let course_id = String::from_str(&env, "FZ-524-C");
+
+    client.escalate_to_arbitration(&student, &course_id);
+    let opened = client.get_arbitration_case(&student, &course_id).unwrap().opened_at_ledger;
+    let timeout_at = opened + SorobanLardContract::ARBITRATION_TIMEOUT_LEDGERS;
+    fz_set_ledger(&env, timeout_at);
+    env.mock_all_auths_allowing_non_root_auth();
+    client.claim_arbitration_timeout(&student, &course_id);
+
+    client.escalate_to_arbitration(&student, &course_id);
+    let reopened = client.get_arbitration_case(&student, &course_id).unwrap();
+    assert_eq!(reopened.status, DisputeStatus::Open);
+    assert_eq!(reopened.opened_at_ledger, timeout_at);
+    assert_eq!(client.get_arbitration_cases_by_course(&course_id).len(), 1);
+}
