@@ -410,3 +410,129 @@ fn test_538_large_bulk_revoke_rejects_non_admin() {
     let first = String::from_str(&env, "CERT-538-F-0");
     assert!(!client.get_certificate(&admin, &first).revoked);
 }
+
+// ── #539: CourseCertificates index consistency after bulk revocation ─────────
+
+/// The index keeps every certificate id, in issuance order, after bulk revocation.
+#[test]
+fn test_539_index_unchanged_after_bulk_revocation() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    new_course(&env, &client, &token_id, &admin, &instructor, "COURSE-539-A");
+    let course_id = String::from_str(&env, "COURSE-539-A");
+    for i in 0..3 {
+        let s = enroll_and_complete(&env, &client, &token_id, &admin, "COURSE-539-A");
+        issue(&env, &client, &admin, &s, "COURSE-539-A", &format!("CERT-539-A{i}"));
+    }
+    let before = client.get_course_certificates(&course_id);
+
+    client.bulk_revoke_course_certificates(&admin, &course_id);
+
+    let after = client.get_course_certificates(&course_id);
+    assert_eq!(after, before);
+    assert_eq!(after.len(), 3);
+    assert_eq!(after.get(0).unwrap(), String::from_str(&env, "CERT-539-A0"));
+    assert_eq!(after.get(2).unwrap(), String::from_str(&env, "CERT-539-A2"));
+}
+
+/// Every id in the index still resolves to a revoked certificate of that course.
+#[test]
+fn test_539_every_indexed_id_resolves_to_revoked_certificate() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    new_course(&env, &client, &token_id, &admin, &instructor, "COURSE-539-B");
+    let course_id = String::from_str(&env, "COURSE-539-B");
+    for i in 0..3 {
+        let s = enroll_and_complete(&env, &client, &token_id, &admin, "COURSE-539-B");
+        issue(&env, &client, &admin, &s, "COURSE-539-B", &format!("CERT-539-B{i}"));
+    }
+
+    client.bulk_revoke_course_certificates(&admin, &course_id);
+
+    let indexed = client.get_course_certificates(&course_id);
+    for i in 0..indexed.len() {
+        let id = indexed.get(i).unwrap();
+        let cert = client.get_certificate(&admin, &id);
+        assert_eq!(cert.id, id);
+        assert_eq!(cert.course_id, course_id);
+        assert!(cert.revoked);
+    }
+}
+
+/// Another course's index is unchanged by a bulk revocation.
+#[test]
+fn test_539_other_course_index_unchanged() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    new_course(&env, &client, &token_id, &admin, &instructor, "COURSE-539-C");
+    new_course(&env, &client, &token_id, &admin, &instructor, "COURSE-539-D");
+    let s1 = enroll_and_complete(&env, &client, &token_id, &admin, "COURSE-539-C");
+    issue(&env, &client, &admin, &s1, "COURSE-539-C", "CERT-539-C");
+    let s2 = enroll_and_complete(&env, &client, &token_id, &admin, "COURSE-539-D");
+    issue(&env, &client, &admin, &s2, "COURSE-539-D", "CERT-539-D");
+    let other = String::from_str(&env, "COURSE-539-D");
+    let other_before = client.get_course_certificates(&other);
+
+    client.bulk_revoke_course_certificates(&admin, &String::from_str(&env, "COURSE-539-C"));
+
+    assert_eq!(client.get_course_certificates(&other), other_before);
+}
+
+/// A repeated bulk revocation does not duplicate or drop index entries.
+#[test]
+fn test_539_repeated_bulk_revocation_keeps_index_stable() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    new_course(&env, &client, &token_id, &admin, &instructor, "COURSE-539-E");
+    let course_id = String::from_str(&env, "COURSE-539-E");
+    for i in 0..2 {
+        let s = enroll_and_complete(&env, &client, &token_id, &admin, "COURSE-539-E");
+        issue(&env, &client, &admin, &s, "COURSE-539-E", &format!("CERT-539-E{i}"));
+    }
+
+    client.bulk_revoke_course_certificates(&admin, &course_id);
+    let once = client.get_course_certificates(&course_id);
+    client.bulk_revoke_course_certificates(&admin, &course_id);
+
+    assert_eq!(client.get_course_certificates(&course_id), once);
+}
+
+/// Certificates issued after a bulk revocation are appended to the same index.
+#[test]
+fn test_539_new_issuance_after_bulk_revocation_is_appended() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    new_course(&env, &client, &token_id, &admin, &instructor, "COURSE-539-F");
+    let course_id = String::from_str(&env, "COURSE-539-F");
+    let s1 = enroll_and_complete(&env, &client, &token_id, &admin, "COURSE-539-F");
+    let s2 = enroll_and_complete(&env, &client, &token_id, &admin, "COURSE-539-F");
+    issue(&env, &client, &admin, &s1, "COURSE-539-F", "CERT-539-F0");
+
+    client.bulk_revoke_course_certificates(&admin, &course_id);
+    issue(&env, &client, &admin, &s2, "COURSE-539-F", "CERT-539-F1");
+
+    let indexed = client.get_course_certificates(&course_id);
+    assert_eq!(indexed.len(), 2);
+    assert_eq!(indexed.get(1).unwrap(), String::from_str(&env, "CERT-539-F1"));
+    assert!(!client
+        .get_certificate(&admin, &String::from_str(&env, "CERT-539-F1"))
+        .revoked);
+}
+
+/// A rejected non-admin bulk revocation leaves the index untouched.
+#[test]
+fn test_539_rejected_bulk_revocation_leaves_index_unchanged() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    new_course(&env, &client, &token_id, &admin, &instructor, "COURSE-539-G");
+    let course_id = String::from_str(&env, "COURSE-539-G");
+    let s = enroll_and_complete(&env, &client, &token_id, &admin, "COURSE-539-G");
+    issue(&env, &client, &admin, &s, "COURSE-539-G", "CERT-539-G");
+    let before = client.get_course_certificates(&course_id);
+
+    let outsider = Address::generate(&env);
+    assert!(client
+        .try_bulk_revoke_course_certificates(&outsider, &course_id)
+        .is_err());
+    assert_eq!(client.get_course_certificates(&course_id), before);
+}
