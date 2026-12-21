@@ -17989,6 +17989,8 @@ fn test_batch_enroll_rejects_when_one_course_at_capacity() {
 
 mod issues_378_381;
 
+mod issues_536_539;
+
 mod platform_pause;
 
 mod issues_374_377;
