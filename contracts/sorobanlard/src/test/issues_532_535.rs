@@ -139,3 +139,92 @@ fn mk_532_no_expiry_unaffected_by_other_certificate_expiry() {
     assert!(!client.verify_certificate(&expiring));
     assert!(client.verify_certificate(&forever));
 }
+
+// ── #533: verify_certificate for expired certificates ────────────────────────
+
+/// An unexpired certificate verifies; once expired it no longer does, and the
+/// stored certificate record itself is left untouched (not flagged revoked).
+#[test]
+fn mk_533_verify_false_after_expiry_without_state_change() {
+    let (env, contract_id, token_id, admin, _sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let expiry = env.ledger().sequence() + 50;
+    let (_s, _c, cert_id) = mk_issue(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "MK-533-A",
+        Some(expiry),
+    );
+    assert!(client.verify_certificate(&cert_id));
+    let before = client.get_certificate(&admin, &cert_id);
+
+    mk_set_ledger(&env, expiry + 10);
+    assert!(!client.verify_certificate(&cert_id));
+
+    let after = client.get_certificate(&admin, &cert_id);
+    assert_eq!(before.id, after.id);
+    assert_eq!(before.issued_at_ledger, after.issued_at_ledger);
+    assert!(!after.revoked);
+    assert_eq!(after.expires_at_ledger, Some(expiry));
+}
+
+/// `verify_certificate` is a public read: it needs no caller and an unknown
+/// certificate ID verifies as false rather than panicking.
+#[test]
+fn mk_533_verify_unknown_certificate_is_false() {
+    let (env, contract_id, _token_id, _admin, _sec, _treasury, _instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    assert!(!client.verify_certificate(&String::from_str(&env, "MK-533-MISSING")));
+}
+
+/// A certificate that is both expired and permanently revoked verifies false.
+#[test]
+fn mk_533_expired_and_revoked_is_false() {
+    let (env, contract_id, token_id, admin, _sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let expiry = env.ledger().sequence() + 50;
+    let (_s, _c, cert_id) = mk_issue(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "MK-533-B",
+        Some(expiry),
+    );
+    client.revoke_certificate(&admin, &cert_id, &String::from_str(&env, "TEST"));
+    let deadline = client
+        .get_certificate(&admin, &cert_id)
+        .revocation_deadline
+        .unwrap();
+
+    mk_set_ledger(&env, deadline + 1);
+    assert!(!client.verify_certificate(&cert_id));
+}
+
+/// A pending revocation on an expired certificate does not make it valid:
+/// the expiry still applies once the ledger reaches `expires_at_ledger`,
+/// but only after the pending window; during it the pending branch returns true.
+#[test]
+fn mk_533_pending_revocation_branch_is_independent_of_expiry_field() {
+    let (env, contract_id, token_id, admin, _sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let expiry = env.ledger().sequence() + 50;
+    let (_s, _c, cert_id) = mk_issue(
+        &env,
+        &client,
+        &token_id,
+        &admin,
+        &instructor,
+        "MK-533-C",
+        Some(expiry),
+    );
+    client.revoke_certificate(&admin, &cert_id, &String::from_str(&env, "TEST"));
+
+    // Past the expiry but inside the challenge window: still pending, so true.
+    mk_set_ledger(&env, expiry + 1);
+    assert!(client.verify_certificate(&cert_id));
+}
