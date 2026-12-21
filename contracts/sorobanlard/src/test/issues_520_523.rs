@@ -220,3 +220,111 @@ fn jh_escalation_without_configured_fee_is_rejected() {
 
     client.escalate_to_arbitration(&caller, &String::from_str(&env, "COURSE-JH-521-N"));
 }
+
+/// #520 - `update_min_completion_ledgers` is not retroactive: a course
+/// registered under the old default keeps it, so an existing enrollment can
+/// still be completed immediately after the default is raised.
+#[test]
+fn jh_raising_default_does_not_block_existing_enrollment() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let course_str = "COURSE-JH-520-A";
+    register_and_approve_course(
+        &env, &client, &token_id, &admin, &instructor, course_str, 1_000_000_000,
+    );
+    let course_id = String::from_str(&env, course_str);
+    let student = mint_and_enroll_student(&env, &client, &token_id, course_str);
+
+    client.update_min_completion_ledgers(&admin, &500u32);
+
+    assert_eq!(client.get_min_completion_ledgers(), 500);
+    assert_eq!(client.get_course(&course_id).unwrap().min_completion_ledgers, 0);
+    client.mark_completed(
+        &admin,
+        &student,
+        &course_id,
+        &Some(String::from_str(&env, "proof")),
+    );
+    let enrollment = client.get_enrollment(&student, &student, &course_id).unwrap();
+    assert!(enrollment.completed);
+}
+
+/// #520 - a course keeps the duration it was registered with: lowering the
+/// default afterwards does not release an enrollment that is still too early,
+/// and the original boundary (exactly 100 ledgers) still applies.
+#[test]
+fn jh_lowering_default_does_not_release_existing_enrollment() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    client.update_min_completion_ledgers(&admin, &100u32);
+    let course_str = "COURSE-JH-520-B";
+    register_and_approve_course(
+        &env, &client, &token_id, &admin, &instructor, course_str, 1_000_000_000,
+    );
+    let course_id = String::from_str(&env, course_str);
+    let student = mint_and_enroll_student(&env, &client, &token_id, course_str);
+    let enrolled_at = env.ledger().sequence();
+    let proof = Some(String::from_str(&env, "proof"));
+
+    // Before the update: one ledger short of the minimum is refused.
+    env.ledger().with_mut(|l| l.sequence_number = enrolled_at + 99);
+    assert!(client
+        .try_mark_completed(&admin, &student, &course_id, &proof)
+        .is_err());
+
+    // After the update the existing course still requires 100 ledgers.
+    client.update_min_completion_ledgers(&admin, &0u32);
+    assert_eq!(client.get_min_completion_ledgers(), 0);
+    assert_eq!(client.get_course(&course_id).unwrap().min_completion_ledgers, 100);
+    assert!(client
+        .try_mark_completed(&admin, &student, &course_id, &proof)
+        .is_err());
+    assert!(!client
+        .get_enrollment(&student, &student, &course_id)
+        .unwrap()
+        .completed);
+
+    // Exactly at the boundary it completes.
+    env.ledger().with_mut(|l| l.sequence_number = enrolled_at + 100);
+    client.mark_completed(&admin, &student, &course_id, &proof);
+    assert!(client
+        .get_enrollment(&student, &student, &course_id)
+        .unwrap()
+        .completed);
+}
+
+/// #520 - a course registered after the update picks up the new default.
+#[test]
+fn jh_new_course_after_update_uses_new_default() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let old_str = "COURSE-JH-520-OLD";
+    register_and_approve_course(
+        &env, &client, &token_id, &admin, &instructor, old_str, 1_000_000_000,
+    );
+    client.update_min_completion_ledgers(&admin, &250u32);
+    let new_str = "COURSE-JH-520-NEW";
+    register_and_approve_course(
+        &env, &client, &token_id, &admin, &instructor, new_str, 1_000_000_000,
+    );
+
+    let old_course = client.get_course(&String::from_str(&env, old_str)).unwrap();
+    let new_course = client.get_course(&String::from_str(&env, new_str)).unwrap();
+    assert_eq!(old_course.min_completion_ledgers, 0);
+    assert_eq!(new_course.min_completion_ledgers, 250);
+}
+
+/// #520 - only an admin can change the default; a rejected call leaves it
+/// unchanged.
+#[test]
+fn jh_non_admin_cannot_update_min_completion_ledgers() {
+    let (env, contract_id, _token_id, admin, _sec_admin, _treasury, _instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    client.update_min_completion_ledgers(&admin, &40u32);
+
+    let stranger = Address::generate(&env);
+    assert!(client
+        .try_update_min_completion_ledgers(&stranger, &1u32)
+        .is_err());
+    assert_eq!(client.get_min_completion_ledgers(), 40);
+}
