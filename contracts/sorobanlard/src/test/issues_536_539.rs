@@ -175,3 +175,98 @@ fn test_536_issue_certificate_rejects_non_admin() {
     let outsider = Address::generate(&env);
     issue(&env, &client, &outsider, &student, "COURSE-536-F", "CERT-536-F");
 }
+
+// ── #537: bulk revocation of a course containing already-revoked items ───────
+
+/// Already-revoked certificates are skipped and not counted; the rest are revoked.
+#[test]
+fn test_537_bulk_revoke_skips_already_revoked_certificates() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    new_course(&env, &client, &token_id, &admin, &instructor, "COURSE-537-A");
+    let course_id = String::from_str(&env, "COURSE-537-A");
+    for i in 0..3 {
+        let s = enroll_and_complete(&env, &client, &token_id, &admin, "COURSE-537-A");
+        issue(&env, &client, &admin, &s, "COURSE-537-A", &format!("CERT-537-A{i}"));
+    }
+
+    let first = String::from_str(&env, "CERT-537-A0");
+    let reason = String::from_str(&env, "individual reason");
+    client.revoke_certificate(&admin, &first, &reason);
+    let before = client.get_certificate(&admin, &first);
+
+    assert_eq!(client.bulk_revoke_course_certificates(&admin, &course_id), 2);
+
+    // The earlier revocation keeps its own metadata.
+    let after = client.get_certificate(&admin, &first);
+    assert_eq!(after.revocation_reason, Some(reason));
+    assert_eq!(after.revocation_ledger, before.revocation_ledger);
+    assert_eq!(after.revocation_deadline, before.revocation_deadline);
+
+    for i in 1..3 {
+        let cert = client.get_certificate(&admin, &String::from_str(&env, &format!("CERT-537-A{i}")));
+        assert!(cert.revoked);
+        assert_eq!(
+            cert.revocation_reason,
+            Some(String::from_str(&env, "BULK_COURSE_REVOCATION"))
+        );
+    }
+}
+
+/// When every certificate is already revoked the call succeeds and returns zero.
+#[test]
+fn test_537_bulk_revoke_returns_zero_when_all_already_revoked() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    new_course(&env, &client, &token_id, &admin, &instructor, "COURSE-537-B");
+    let course_id = String::from_str(&env, "COURSE-537-B");
+    for i in 0..2 {
+        let s = enroll_and_complete(&env, &client, &token_id, &admin, "COURSE-537-B");
+        issue(&env, &client, &admin, &s, "COURSE-537-B", &format!("CERT-537-B{i}"));
+    }
+
+    assert_eq!(client.bulk_revoke_course_certificates(&admin, &course_id), 2);
+    assert_eq!(client.bulk_revoke_course_certificates(&admin, &course_id), 0);
+}
+
+/// A certificate in the course that is not revoked stays out of other courses' bulk runs.
+#[test]
+fn test_537_bulk_revoke_leaves_other_course_certificates_unchanged() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    new_course(&env, &client, &token_id, &admin, &instructor, "COURSE-537-C");
+    new_course(&env, &client, &token_id, &admin, &instructor, "COURSE-537-D");
+    let s1 = enroll_and_complete(&env, &client, &token_id, &admin, "COURSE-537-C");
+    issue(&env, &client, &admin, &s1, "COURSE-537-C", "CERT-537-C");
+    let s2 = enroll_and_complete(&env, &client, &token_id, &admin, "COURSE-537-D");
+    issue(&env, &client, &admin, &s2, "COURSE-537-D", "CERT-537-D");
+    client.revoke_certificate(
+        &admin,
+        &String::from_str(&env, "CERT-537-C"),
+        &String::from_str(&env, "r"),
+    );
+
+    client.bulk_revoke_course_certificates(&admin, &String::from_str(&env, "COURSE-537-C"));
+
+    assert!(!client
+        .get_certificate(&admin, &String::from_str(&env, "CERT-537-D"))
+        .revoked);
+}
+
+/// A non-admin caller cannot bulk revoke a course with revoked items.
+#[test]
+fn test_537_bulk_revoke_rejects_non_admin() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    new_course(&env, &client, &token_id, &admin, &instructor, "COURSE-537-E");
+    let s = enroll_and_complete(&env, &client, &token_id, &admin, "COURSE-537-E");
+    issue(&env, &client, &admin, &s, "COURSE-537-E", "CERT-537-E");
+
+    let outsider = Address::generate(&env);
+    let result = client
+        .try_bulk_revoke_course_certificates(&outsider, &String::from_str(&env, "COURSE-537-E"));
+    assert!(result.is_err());
+    assert!(!client
+        .get_certificate(&admin, &String::from_str(&env, "CERT-537-E"))
+        .revoked);
+}
