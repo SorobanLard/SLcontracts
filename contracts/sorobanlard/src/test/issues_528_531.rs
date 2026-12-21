@@ -212,3 +212,95 @@ fn rdj_530_resolving_one_case_leaves_other_fee_in_custody() {
         .unwrap();
     assert_eq!(other.status, DisputeStatus::Open);
 }
+
+// ── #529 resolve_arbitration unauthorized callers ────────────────────────────
+
+/// Callers that are not the admin/secondary-admin pair are rejected and no
+/// funds move; the case stays Open.
+#[test]
+fn rdj_529_unauthorized_resolvers_rejected_without_moving_funds() {
+    let (env, contract_id, token_id, admin, sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let tok = token::Client::new(&env, &token_id);
+    let course = "C-529-A";
+    let student = setup_arbitration(&env, &client, &token_id, &admin, &instructor, course, 5_000_000);
+    let cid = String::from_str(&env, course);
+    client.escalate_to_arbitration(&student, &cid);
+
+    let contract_before = tok.balance(&contract_id);
+    let student_before = tok.balance(&student);
+    let instructor_before = tok.balance(&instructor);
+    let stranger = Address::generate(&env);
+    let reason = String::from_str(&env, "ruling");
+
+    for for_student in [true, false] {
+        // Two strangers, one stranger with a real admin, same admin twice,
+        // and the student/instructor posing as the admin pair.
+        let pairs = [
+            (&stranger, &student),
+            (&admin, &stranger),
+            (&stranger, &sec),
+            (&admin, &admin),
+            (&student, &instructor),
+        ];
+        for (a, b) in pairs {
+            assert!(client
+                .try_resolve_arbitration(a, b, &student, &cid, &for_student, &reason)
+                .is_err());
+        }
+    }
+
+    assert_eq!(tok.balance(&contract_id), contract_before);
+    assert_eq!(tok.balance(&student), student_before);
+    assert_eq!(tok.balance(&instructor), instructor_before);
+    let case = client.get_arbitration_case(&student, &cid).unwrap();
+    assert_eq!(case.status, DisputeStatus::Open);
+    assert_eq!(case.resolved_by, None);
+}
+
+/// After the rejected attempts the genuine admin pair (in either order) can
+/// still resolve the case, and the fee moves exactly once.
+#[test]
+fn rdj_529_valid_admin_pair_still_resolves_after_rejections() {
+    let (env, contract_id, token_id, admin, sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let tok = token::Client::new(&env, &token_id);
+    let course = "C-529-B";
+    let fee = 5_000_000i128;
+    let student = setup_arbitration(&env, &client, &token_id, &admin, &instructor, course, fee);
+    let cid = String::from_str(&env, course);
+    client.escalate_to_arbitration(&student, &cid);
+
+    let stranger = Address::generate(&env);
+    let reason = String::from_str(&env, "ruling");
+    assert!(client
+        .try_resolve_arbitration(&stranger, &sec, &student, &cid, &false, &reason)
+        .is_err());
+
+    let instructor_before = tok.balance(&instructor);
+    rdj_resolve(&env, &client, &sec, &admin, &student, course, false);
+    assert_eq!(tok.balance(&instructor), instructor_before + fee);
+    let case = client.get_arbitration_case(&student, &cid).unwrap();
+    assert_eq!(case.status, DisputeStatus::ResolvedForInstructor);
+}
+
+/// An unknown case is rejected even for the real admin pair, and nothing moves.
+#[test]
+fn rdj_529_unknown_case_rejected_for_admin_pair() {
+    let (env, contract_id, token_id, admin, sec, _treasury, _instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let tok = token::Client::new(&env, &token_id);
+    let nobody = Address::generate(&env);
+    let before = tok.balance(&contract_id);
+    assert!(client
+        .try_resolve_arbitration(
+            &admin,
+            &sec,
+            &nobody,
+            &String::from_str(&env, "C-529-NONE"),
+            &true,
+            &String::from_str(&env, "ruling"),
+        )
+        .is_err());
+    assert_eq!(tok.balance(&contract_id), before);
+}
