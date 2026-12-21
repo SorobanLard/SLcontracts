@@ -99,3 +99,70 @@ fn jh_escalation_after_rejected_refund_is_accepted() {
     let enrollment = client.get_enrollment(&student, &student, &course_id).unwrap();
     assert!(!enrollment.is_refunded);
 }
+
+/// #522 - the fee is read from config, not passed by the caller. A caller
+/// holding exactly the configured fee can escalate and ends at zero balance.
+#[test]
+fn jh_escalation_with_exact_fee_balance_succeeds() {
+    let (env, contract_id, token_id, admin, _sec_admin, treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let token = token::Client::new(&env, &token_id);
+    let fee = 7_000_000i128;
+    let course_str = "COURSE-JH-522";
+    let _enrolled = setup_arbitration(
+        &env, &client, &token_id, &admin, &instructor, course_str, fee,
+    );
+    let course_id = String::from_str(&env, course_str);
+    let caller = jh_funded_caller(&env, &token_id, fee);
+    let contract_before = token.balance(&contract_id);
+    let treasury_before = token.balance(&treasury);
+
+    client.escalate_to_arbitration(&caller, &course_id);
+
+    assert_eq!(token.balance(&caller), 0);
+    assert_eq!(token.balance(&contract_id), contract_before + fee);
+    assert_eq!(token.balance(&treasury), treasury_before);
+    let case = client.get_arbitration_case(&caller, &course_id).unwrap();
+    assert_eq!(case.fee_paid, fee);
+    assert_eq!(case.status, DisputeStatus::Open);
+}
+
+/// #522 - a later fee change does not alter the fee recorded on an open case.
+#[test]
+fn jh_fee_change_after_escalation_does_not_alter_recorded_fee() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let token = token::Client::new(&env, &token_id);
+    let fee = 3_000_000i128;
+    let course_str = "COURSE-JH-522-C";
+    let _enrolled = setup_arbitration(
+        &env, &client, &token_id, &admin, &instructor, course_str, fee,
+    );
+    let course_id = String::from_str(&env, course_str);
+    let caller = jh_funded_caller(&env, &token_id, fee);
+
+    client.escalate_to_arbitration(&caller, &course_id);
+    client.set_arbitration_fee_config(&admin, &(fee * 4));
+
+    assert_eq!(
+        client.get_arbitration_case(&caller, &course_id).unwrap().fee_paid,
+        fee
+    );
+    assert_eq!(token.balance(&caller), 0);
+}
+
+/// #522 - fee configuration is admin-only and a rejected call leaves the
+/// configured fee unchanged.
+#[test]
+fn jh_non_admin_cannot_change_arbitration_fee() {
+    let (env, contract_id, _token_id, admin, _sec_admin, _treasury, _instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    client.set_arbitration_fee_config(&admin, &1_000_000i128);
+    let before = client.get_arbitration_fee_config().fee_per_case;
+
+    let stranger = Address::generate(&env);
+    assert!(client
+        .try_set_arbitration_fee_config(&stranger, &9_000_000i128)
+        .is_err());
+    assert_eq!(client.get_arbitration_fee_config().fee_per_case, before);
+}
