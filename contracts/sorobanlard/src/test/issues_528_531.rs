@@ -110,3 +110,105 @@ fn rdj_531_unknown_certificate_rejected_for_admin() {
     let missing = String::from_str(&env, "CERT-531-MISSING");
     assert!(client.try_get_certificate(&admin, &missing).is_err());
 }
+
+// ── shared arbitration helpers ───────────────────────────────────────────────
+
+fn rdj_resolve(
+    env: &Env,
+    client: &SorobanLardContractClient,
+    admin: &Address,
+    sec: &Address,
+    student: &Address,
+    course: &str,
+    for_student: bool,
+) {
+    client.resolve_arbitration(
+        admin,
+        sec,
+        student,
+        &String::from_str(env, course),
+        &for_student,
+        &String::from_str(env, "ruling"),
+    );
+}
+
+// ── #530 arbitration fee custody conservation ────────────────────────────────
+
+/// Student wins: the contract holds the fee while open, then releases all of
+/// it back to the student; the instructor gets nothing.
+#[test]
+fn rdj_530_custody_conserved_when_student_wins() {
+    let (env, contract_id, token_id, admin, sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let tok = token::Client::new(&env, &token_id);
+    let fee = 7_000_000i128;
+    let course = "C-530-A";
+    let student = setup_arbitration(&env, &client, &token_id, &admin, &instructor, course, fee);
+    let cid = String::from_str(&env, course);
+
+    let contract_start = tok.balance(&contract_id);
+    let student_start = tok.balance(&student);
+    let instructor_start = tok.balance(&instructor);
+
+    client.escalate_to_arbitration(&student, &cid);
+    assert_eq!(tok.balance(&contract_id), contract_start + fee);
+    assert_eq!(tok.balance(&student), student_start - fee);
+
+    rdj_resolve(&env, &client, &admin, &sec, &student, course, true);
+    assert_eq!(tok.balance(&contract_id), contract_start);
+    assert_eq!(tok.balance(&student), student_start);
+    assert_eq!(tok.balance(&instructor), instructor_start);
+    let case = client.get_arbitration_case(&student, &cid).unwrap();
+    assert_eq!(case.status, DisputeStatus::ResolvedForStudent);
+}
+
+/// Instructor wins: the fee leaves custody and goes entirely to the
+/// instructor; the student is out exactly the fee.
+#[test]
+fn rdj_530_custody_conserved_when_instructor_wins() {
+    let (env, contract_id, token_id, admin, sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let tok = token::Client::new(&env, &token_id);
+    let fee = 7_000_000i128;
+    let course = "C-530-B";
+    let student = setup_arbitration(&env, &client, &token_id, &admin, &instructor, course, fee);
+    let cid = String::from_str(&env, course);
+
+    let contract_start = tok.balance(&contract_id);
+    let student_start = tok.balance(&student);
+    let instructor_start = tok.balance(&instructor);
+
+    client.escalate_to_arbitration(&student, &cid);
+    assert_eq!(tok.balance(&contract_id), contract_start + fee);
+
+    rdj_resolve(&env, &client, &admin, &sec, &student, course, false);
+    assert_eq!(tok.balance(&contract_id), contract_start);
+    assert_eq!(tok.balance(&student), student_start - fee);
+    assert_eq!(tok.balance(&instructor), instructor_start + fee);
+    let case = client.get_arbitration_case(&student, &cid).unwrap();
+    assert_eq!(case.status, DisputeStatus::ResolvedForInstructor);
+}
+
+/// Two open cases hold two fees; resolving one releases only its own fee and
+/// leaves the other case's fee in custody.
+#[test]
+fn rdj_530_resolving_one_case_leaves_other_fee_in_custody() {
+    let (env, contract_id, token_id, admin, sec, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let tok = token::Client::new(&env, &token_id);
+    let fee = 3_000_000i128;
+    let s1 = setup_arbitration(&env, &client, &token_id, &admin, &instructor, "C-530-C", fee);
+    let s2 = setup_arbitration(&env, &client, &token_id, &admin, &instructor, "C-530-D", fee);
+    let start = tok.balance(&contract_id);
+
+    client.escalate_to_arbitration(&s1, &String::from_str(&env, "C-530-C"));
+    client.escalate_to_arbitration(&s2, &String::from_str(&env, "C-530-D"));
+    assert_eq!(tok.balance(&contract_id), start + 2 * fee);
+
+    rdj_resolve(&env, &client, &admin, &sec, &s1, "C-530-C", false);
+    assert_eq!(tok.balance(&contract_id), start + fee);
+    let other = client
+        .get_arbitration_case(&s2, &String::from_str(&env, "C-530-D"))
+        .unwrap();
+    assert_eq!(other.status, DisputeStatus::Open);
+}
