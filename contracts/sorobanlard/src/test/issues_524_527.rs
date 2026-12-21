@@ -164,3 +164,92 @@ fn test_fz_527_claim_rejected_for_missing_or_resolved_case() {
         DisputeStatus::ResolvedForInstructor
     );
 }
+
+// ── #526: get_arbitration_cases_by_student ────────────────────────────────────
+
+/// A student's query returns exactly their own cases in escalation order and
+/// none belonging to other students.
+#[test]
+fn test_fz_526_by_student_returns_only_matching_student_cases() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let alice = setup_arbitration(
+        &env, &client, &token_id, &admin, &instructor, "FZ-526-A", FZ_FEE,
+    );
+    fz_course(&env, &client, &token_id, &admin, &instructor, "FZ-526-B");
+    fz_course(&env, &client, &token_id, &admin, &instructor, "FZ-526-C");
+    let (a, b, c) = (
+        String::from_str(&env, "FZ-526-A"),
+        String::from_str(&env, "FZ-526-B"),
+        String::from_str(&env, "FZ-526-C"),
+    );
+    client.enroll(&alice, &b);
+    let bob = fz_student(&env, &client, &token_id, "FZ-526-A");
+    client.enroll(&bob, &c);
+    let carol = fz_student(&env, &client, &token_id, "FZ-526-C");
+
+    client.escalate_to_arbitration(&alice, &a);
+    client.escalate_to_arbitration(&bob, &a);
+    client.escalate_to_arbitration(&alice, &b);
+    client.escalate_to_arbitration(&bob, &c);
+
+    let alice_cases = client.get_arbitration_cases_by_student(&alice);
+    assert_eq!(alice_cases.len(), 2);
+    assert_eq!(alice_cases.get(0).unwrap().course_id, a);
+    assert_eq!(alice_cases.get(1).unwrap().course_id, b);
+    for case in alice_cases.iter() {
+        assert_eq!(case.caller, alice);
+    }
+
+    let bob_cases = client.get_arbitration_cases_by_student(&bob);
+    assert_eq!(bob_cases.len(), 2);
+    assert_eq!(bob_cases.get(0).unwrap().course_id, a);
+    assert_eq!(bob_cases.get(1).unwrap().course_id, c);
+    for case in bob_cases.iter() {
+        assert_eq!(case.caller, bob);
+    }
+
+    // A student who never escalated, and an unknown address, get empty lists.
+    assert_eq!(client.get_arbitration_cases_by_student(&carol).len(), 0);
+    let nobody = Address::generate(&env);
+    assert_eq!(client.get_arbitration_cases_by_student(&nobody).len(), 0);
+}
+
+/// The student query is read-only, needs no auth, keeps resolved cases and
+/// reflects their new status without disturbing other students' lists.
+#[test]
+fn test_fz_526_by_student_keeps_resolved_cases_and_leaves_others_unchanged() {
+    let (env, contract_id, token_id, admin, sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let alice = setup_arbitration(
+        &env, &client, &token_id, &admin, &instructor, "FZ-526-D", FZ_FEE,
+    );
+    let course_id = String::from_str(&env, "FZ-526-D");
+    let bob = fz_student(&env, &client, &token_id, "FZ-526-D");
+
+    client.escalate_to_arbitration(&alice, &course_id);
+    client.escalate_to_arbitration(&bob, &course_id);
+    let bob_before = client.get_arbitration_cases_by_student(&bob);
+
+    env.mock_all_auths_allowing_non_root_auth();
+    client.resolve_arbitration(
+        &admin,
+        &sec_admin,
+        &alice,
+        &course_id,
+        &true,
+        &String::from_str(&env, "STUDENT_WON"),
+    );
+
+    let alice_cases = client.get_arbitration_cases_by_student(&alice);
+    assert_eq!(alice_cases.len(), 1);
+    assert_eq!(
+        alice_cases.get(0).unwrap().status,
+        DisputeStatus::ResolvedForStudent
+    );
+    assert_eq!(client.get_arbitration_cases_by_student(&bob), bob_before);
+    assert_eq!(
+        bob_before.get(0).unwrap().status,
+        DisputeStatus::Open
+    );
+}
