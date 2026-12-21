@@ -17076,6 +17076,7 @@ fn test_cancel_upgrade_requires_auth_from_both_admins() {
 }
 
 mod proptests;
+mod issues_520_523;
 
 // ============================================================
 // TOKEN INTERFACE VALIDATION ON APPROVAL
