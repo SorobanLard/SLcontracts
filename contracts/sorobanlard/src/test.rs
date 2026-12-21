@@ -17704,6 +17704,8 @@ fn test_course_certificates_index_grows_per_issuance() {
 mod issues_346;
 mod issues_349;
 
+mod issues_532_535;
+
 // ============================================================
 // ISSUE #297 — transfer_admin requires both admin signatures
 // ============================================================
