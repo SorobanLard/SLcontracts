@@ -166,3 +166,57 @@ fn jh_non_admin_cannot_change_arbitration_fee() {
         .is_err());
     assert_eq!(client.get_arbitration_fee_config().fee_per_case, before);
 }
+
+/// #521 - a caller holding less than the fee is rejected: nothing is
+/// transferred and no case is recorded. Boundary: fee - 1.
+#[test]
+fn jh_escalation_with_balance_below_fee_is_rejected() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let token = token::Client::new(&env, &token_id);
+    let fee = 7_000_000i128;
+    let course_str = "COURSE-JH-521";
+    let _enrolled = setup_arbitration(
+        &env, &client, &token_id, &admin, &instructor, course_str, fee,
+    );
+    let course_id = String::from_str(&env, course_str);
+    let caller = jh_funded_caller(&env, &token_id, fee - 1);
+    let contract_before = token.balance(&contract_id);
+
+    assert!(client.try_escalate_to_arbitration(&caller, &course_id).is_err());
+
+    assert_eq!(token.balance(&caller), fee - 1);
+    assert_eq!(token.balance(&contract_id), contract_before);
+    assert!(client.get_arbitration_case(&caller, &course_id).is_none());
+    assert_eq!(client.get_arbitration_cases_by_course(&course_id).len(), 0);
+}
+
+/// #521 - a caller with no funds at all is rejected the same way.
+#[test]
+fn jh_escalation_with_zero_balance_is_rejected() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    let course_str = "COURSE-JH-521-Z";
+    let _enrolled = setup_arbitration(
+        &env, &client, &token_id, &admin, &instructor, course_str, 1_000_000,
+    );
+    let course_id = String::from_str(&env, course_str);
+    let caller = jh_funded_caller(&env, &token_id, 0);
+
+    assert!(client.try_escalate_to_arbitration(&caller, &course_id).is_err());
+    assert!(client.get_arbitration_case(&caller, &course_id).is_none());
+}
+
+/// #521 - with no fee configured the contract refuses escalation outright.
+#[test]
+#[should_panic(expected = "arbitration fee not configured")]
+fn jh_escalation_without_configured_fee_is_rejected() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    register_and_approve_course(
+        &env, &client, &token_id, &admin, &instructor, "COURSE-JH-521-N", 1_000_000_000,
+    );
+    let caller = jh_funded_caller(&env, &token_id, 10_000_000);
+
+    client.escalate_to_arbitration(&caller, &String::from_str(&env, "COURSE-JH-521-N"));
+}
