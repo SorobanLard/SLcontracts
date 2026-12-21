@@ -270,3 +270,143 @@ fn test_537_bulk_revoke_rejects_non_admin() {
         .get_certificate(&admin, &String::from_str(&env, "CERT-537-E"))
         .revoked);
 }
+
+// ── #538: bulk revocation bounds for large certificate collections ───────────
+//
+// The contract defines no cap on the number of certificates per course, so
+// these tests exercise a collection well above `MAX_BATCH_SIZE` (50) and the
+// 100-item benchmark size.
+
+const LARGE_COUNT: u32 = 150;
+
+/// Seed `count` unrevoked certificates for `course_id` directly in storage.
+fn seed_certificates(
+    env: &Env,
+    contract_id: &Address,
+    instructor: &Address,
+    course_id: &String,
+    prefix: &str,
+    count: u32,
+) {
+    env.as_contract(contract_id, || {
+        let mut ids = soroban_sdk::Vec::new(env);
+        for index in 0..count {
+            let id = String::from_str(env, &format!("{prefix}-{index}"));
+            let certificate = Certificate {
+                id: id.clone(),
+                student: Address::generate(env),
+                course_id: course_id.clone(),
+                course_title: String::from_str(env, "Large course"),
+                enrollment_reference: String::from_str(env, "seeded-enrollment"),
+                instructor: instructor.clone(),
+                issued_by: contract_id.clone(),
+                issued_at_ledger: env.ledger().sequence(),
+                revoked: false,
+                revoked_by: None,
+                revocation_ledger: None,
+                revocation_reason: None,
+                expires_at_ledger: None,
+                instructor_signature: None,
+                revocation_deadline: None,
+            };
+            env.storage()
+                .persistent()
+                .set(&DataKey::Certificate(id.clone()), &certificate);
+            ids.push_back(id);
+        }
+        env.storage()
+            .persistent()
+            .set(&DataKey::CourseCertificates(course_id.clone()), &ids);
+    });
+}
+
+/// Every certificate in a collection larger than the batch limit is revoked.
+#[test]
+fn test_538_bulk_revoke_handles_collection_above_batch_limit() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    new_course(&env, &client, &token_id, &admin, &instructor, "COURSE-538-A");
+    let course_id = String::from_str(&env, "COURSE-538-A");
+    seed_certificates(&env, &contract_id, &instructor, &course_id, "CERT-538-A", LARGE_COUNT);
+
+    assert_eq!(
+        client.bulk_revoke_course_certificates(&admin, &course_id),
+        LARGE_COUNT
+    );
+
+    let indexed = client.get_course_certificates(&course_id);
+    assert_eq!(indexed.len(), LARGE_COUNT);
+    for i in 0..indexed.len() {
+        assert!(client.get_certificate(&admin, &indexed.get(i).unwrap()).revoked);
+    }
+}
+
+/// The first and last certificates at the collection boundaries are both revoked.
+#[test]
+fn test_538_bulk_revoke_covers_first_and_last_entries() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    new_course(&env, &client, &token_id, &admin, &instructor, "COURSE-538-B");
+    let course_id = String::from_str(&env, "COURSE-538-B");
+    seed_certificates(&env, &contract_id, &instructor, &course_id, "CERT-538-B", LARGE_COUNT);
+
+    client.bulk_revoke_course_certificates(&admin, &course_id);
+
+    let first = String::from_str(&env, "CERT-538-B-0");
+    let last = String::from_str(&env, &format!("CERT-538-B-{}", LARGE_COUNT - 1));
+    assert!(client.get_certificate(&admin, &first).revoked);
+    assert!(client.get_certificate(&admin, &last).revoked);
+}
+
+/// A second run over a large, fully revoked collection revokes nothing.
+#[test]
+fn test_538_second_bulk_revoke_over_large_collection_returns_zero() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    new_course(&env, &client, &token_id, &admin, &instructor, "COURSE-538-C");
+    let course_id = String::from_str(&env, "COURSE-538-C");
+    seed_certificates(&env, &contract_id, &instructor, &course_id, "CERT-538-C", LARGE_COUNT);
+
+    assert_eq!(
+        client.bulk_revoke_course_certificates(&admin, &course_id),
+        LARGE_COUNT
+    );
+    assert_eq!(client.bulk_revoke_course_certificates(&admin, &course_id), 0);
+}
+
+/// A large bulk revocation does not touch another course's certificates.
+#[test]
+fn test_538_large_bulk_revoke_leaves_other_course_unchanged() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    new_course(&env, &client, &token_id, &admin, &instructor, "COURSE-538-D");
+    new_course(&env, &client, &token_id, &admin, &instructor, "COURSE-538-E");
+    let big = String::from_str(&env, "COURSE-538-D");
+    let small = String::from_str(&env, "COURSE-538-E");
+    seed_certificates(&env, &contract_id, &instructor, &big, "CERT-538-D", LARGE_COUNT);
+    seed_certificates(&env, &contract_id, &instructor, &small, "CERT-538-E", 3);
+
+    client.bulk_revoke_course_certificates(&admin, &big);
+
+    for i in 0..3 {
+        let id = String::from_str(&env, &format!("CERT-538-E-{i}"));
+        assert!(!client.get_certificate(&admin, &id).revoked);
+    }
+}
+
+/// A non-admin caller cannot bulk revoke a large collection.
+#[test]
+fn test_538_large_bulk_revoke_rejects_non_admin() {
+    let (env, contract_id, token_id, admin, _sec_admin, _treasury, instructor) = setup();
+    let client = SorobanLardContractClient::new(&env, &contract_id);
+    new_course(&env, &client, &token_id, &admin, &instructor, "COURSE-538-F");
+    let course_id = String::from_str(&env, "COURSE-538-F");
+    seed_certificates(&env, &contract_id, &instructor, &course_id, "CERT-538-F", LARGE_COUNT);
+
+    let outsider = Address::generate(&env);
+    assert!(client
+        .try_bulk_revoke_course_certificates(&outsider, &course_id)
+        .is_err());
+    let first = String::from_str(&env, "CERT-538-F-0");
+    assert!(!client.get_certificate(&admin, &first).revoked);
+}
