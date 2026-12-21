@@ -17995,6 +17995,8 @@ mod issues_374_377;
 
 mod issues_350_353;
 
+mod issues_528_531;
+
 mod issues_489;
 
 #[test]
