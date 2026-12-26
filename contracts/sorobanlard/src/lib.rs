@@ -5476,14 +5476,17 @@ impl SorobanLardContract {
     ///
     /// Only the certificate's student, the course instructor, or the admin
     /// may read it; any other caller is rejected (same rules as
-    /// `get_enrollment`).
+    /// `get_enrollment`). The record's persistent TTL is extended on every
+    /// successful read, including reads of revoked certificates.
     pub fn get_certificate(env: Env, caller: Address, certificate_id: String) -> Certificate {
         caller.require_auth();
+        let certificate_key = DataKey::Certificate(certificate_id);
         let cert = env
             .storage()
             .persistent()
-            .get::<DataKey, Certificate>(&DataKey::Certificate(certificate_id))
+            .get::<DataKey, Certificate>(&certificate_key)
             .unwrap_or_else(|| panic!("certificate not found"));
+        Self::extend_persistent_ttl(&env, &certificate_key);
 
         let is_admin = Self::is_admin(&env, &caller);
         let is_instructor = caller == cert.instructor;
